@@ -31,4 +31,4 @@ Kameravorschau, Mikrofonpegel, Audiofrequenzbereiche und Bewegung stammen bei er
 
 ## Bereitstellung
 
-Die Dateien können auf einem statischen HTTPS-Host veröffentlicht werden. Der Hostinganbieter ist noch nicht festgelegt. Für iPhone-Berechtigungen darf die App nicht direkt per `file://` geöffnet werden. In Safari kann sie über „Zum Home-Bildschirm“ installiert werden.
+Die App ist über GitHub Pages unter https://benschlieker-oss.github.io/ghost-activity-field-terminal/ veröffentlicht. Das öffentliche Repository ist unter https://github.com/benschlieker-oss/ghost-activity-field-terminal verfügbar. Die Veröffentlichung nutzt GitHub Pages aus einem öffentlichen Repository. Für iPhone-Berechtigungen darf die App nicht direkt per `file://` geöffnet werden. In Safari kann sie über „Zum Home-Bildschirm“ installiert werden.
