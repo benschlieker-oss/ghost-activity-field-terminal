@@ -1,6 +1,6 @@
 # Ghost Activity · Field Terminal
 
-Eine mobile, installierbare Web-App (PWA) für iPhone und Desktop. Das Projekt ist absichtlich ohne Xcode, Swift-Toolchain, Build-Schritt oder externe JavaScript-Abhängigkeiten aufgebaut.
+Eine mobile, installierbare Web-App (PWA) für iPhone und Desktop. Das Projekt kommt ohne Xcode, Swift-Toolchain und Build-Schritt aus. Die Gesichtserkennung nutzt lokal bereitgestellte MediaPipe-Dateien.
 
 ## Lokal ansehen
 
@@ -31,7 +31,7 @@ Kamerabilder, Audio und Untersuchungsmetadaten bleiben lokal in diesem Browser. 
 
 Kameravorschau, Mikrofonpegel, Audiofrequenzbereiche und Bewegung stammen bei erteilter Berechtigung vom Gerät. Die Dezibelanzeige ist dBFS (digitaler Mikrofonpegel), keine kalibrierte Messung des Schalldrucks in dB SPL. Der Aktivitätsindex, zufällige Erscheinungen und EMF-Werte sind Simulationen.
 
-Face Scan fragt vor dem Start nach Zustimmung. Der MediaPipe-Face-Detector verarbeitet Frames auf dem Gerät; Gesichtsbilder werden nur auf Knopfdruck in der lokalen Browser-Datenbank gespeichert. Die App erstellt keine biometrischen Vorlagen und erkennt Personen nicht wieder. Für den Detector werden Bibliothek und Modell von jsDelivr/Google geladen; laut MediaPipe Privacy Notice werden Nutzungs-/Leistungsmetriken an Google gesendet, nicht jedoch die Bildframes.
+Face Scan fragt vor dem Start nach Zustimmung. Der MediaPipe-Face-Detector verarbeitet Frames auf dem Gerät; Gesichtsbilder werden nur auf Knopfdruck in der lokalen Browser-Datenbank gespeichert. Die App erstellt keine biometrischen Vorlagen und erkennt Personen nicht wieder. Die MediaPipe-Bibliothek und das Modell liegen im öffentlichen App-Repository. Laut MediaPipe Privacy Notice sendet die Bibliothek Nutzungs-/Leistungsmetriken an Google, nicht jedoch die Bildframes. MediaPipe wird unter Apache License 2.0 mitgeliefert; Lizenz und NOTICE liegen unter `assets/mediapipe/`.
 
 Ein iPhone-Webbrowser stellt keinen Umgebungstemperatursensor bereit. Der Scanner kann daher einen von einem externen Thermometer abgelesenen Wert protokollieren. Die rote Wärmebild-Optik hebt erkannte Gesichter als Gestaltungseffekt hervor; sie zeigt keine gemessene Temperatur. Echte Wärmebilder benötigen eine kompatible externe Infrarotkamera. EMF-Messung und Geistererkennung sind nicht verfügbar.
 

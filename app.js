@@ -262,7 +262,7 @@ function renderScanner() {
 }
 
 function renderTracking() {
-  return `${pageHead('DEVICE 02 / SPIDER VISION','Spider Vision','Ein visuelles Tracking-Overlay für manuell untersuchte Bereiche. Markierungen und Heatmap sind grafische Simulationen.',`SIGNAL <strong data-live="signal">${activityValue}% · SIM</strong>`)}
+  return `${pageHead('DEVICE 02 / SPIDER VISION','Spider Vision','Zufällig gesetzte Zielmarkierungen und Signalwerte sind Simulationen. Speichere eine Erscheinung nur, wenn sie im Livebild auftaucht.',`SIGNAL <strong data-live="signal">${activityValue}% · SIM</strong>`)}
     <div class="tool-layout"><div class="tool-main">${cameraStage({ tracking: true })}<div class="stage-toolbar"><div class="toolbar-group"><button class="button primary" data-action="toggle-camera">${cameraStream ? 'Kamera stoppen' : 'Kamera aktivieren'}</button><button class="button" data-action="log-anomaly">Ziel als Fund speichern</button></div><div class="toolbar-group"><button class="button small-button" data-action="capture">⌾ Snapshot</button></div></div>
       <div class="metric-grid"><div class="metric-card"><div class="metric-label">Entity</div><div class="metric-value" style="font-size:13px">UNKNOWN</div><div class="metric-type sim">SIMULIERTE MARKIERUNG</div></div><div class="metric-card"><div class="metric-label">Signalstärke</div><div class="metric-value"><span data-live="signal">${activityValue}</span><em>%</em></div><div class="metric-type sim">SIMULIERTER WERT</div></div><div class="metric-card"><div class="metric-label">Ort</div><div class="metric-value" style="font-size:12px">MANUELL</div><div class="metric-type">KEIN GPS-LABEL ERFUNDEN</div></div><div class="metric-card"><div class="metric-label">Letzter Treffer</div><div class="metric-value" style="font-size:14px">--:--</div><div class="metric-type">NUR NACH MANUELLER ERFASSUNG</div></div></div></div>
       <aside class="tool-side"><section class="card side-card"><div class="side-card-head"><h3>TARGET PROFILE</h3><span>DEMO</span></div><div class="sensor-mini"><span>Classification</span><span>UNKNOWN</span></div><div class="sensor-mini"><span>Activity</span><span class="sim" data-live="activity">${activityValue}% · SIM</span></div><div class="sensor-mini"><span>Location</span><span>NOT SET</span></div><div class="sensor-mini"><span>Confidence</span><span>NOT MEASURED</span></div><p class="data-disclaimer">Das Overlay markiert eine beispielhafte Stelle im Bild. Es wertet keine Entitäten aus.</p></section>
@@ -275,7 +275,7 @@ function renderFaceScan() {
   return `${pageHead('DEVICE 03 / LOCAL FACE DETECTION','Face Scan','Erkennt Gesichter im Livebild und färbt sie rot ein. Das ist ein Wärmebild-Look, keine Temperaturmessung und keine Identifizierung.',`${savedFaces.length} <strong>LOKALE ZIELE</strong>`)}
     <div class="tool-layout"><div class="tool-main">${cameraStage({ face: true })}<div class="face-status-row"><span class="face-status-dot"></span><span data-live="face-status">${faceScanActive ? 'ANALYSE LÄUFT' : 'BEREIT · ZUSTIMMUNG ERFORDERLICH'}</span><b><span data-live="face-count">${faceDetections.length}</span> GESICHTER</b></div>
       <div class="stage-toolbar"><div class="toolbar-group"><button class="button primary" data-action="toggle-face-scan">${faceScanActive ? 'Scan stoppen' : 'Face Scan starten'}</button><button class="button danger" data-action="save-face-monster" ${faceDetections.length && faceScanActive ? '' : 'disabled'}>Als Monster merken</button></div><span class="audio-status">ON-DEVICE DETECTION</span></div>
-      <section class="card face-consent-card"><label class="consent-check"><input type="checkbox" id="face-consent" ${faceConsentGranted ? 'checked' : ''}><span>Ich habe die Zustimmung der gefilmten Person(en) zum Live-Scan und zum Speichern des ausgewählten Bildes. Ich drücke „Als Monster merken“ nur mit dieser Zustimmung.</span></label><p class="data-disclaimer">Die Live-Erkennung verarbeitet Kamerabilder auf diesem Gerät. Nur wenn du „Als Monster merken“ drückst, wird ein Gesichtsausschnitt lokal im Browser gespeichert. Es gibt keinen Gesichtsabgleich und keine automatische Wiedererkennung. Die MediaPipe-Bibliothek lädt Code/Modell über Google-CDN und sendet Nutzungs-/Leistungsmetriken; Bildframes werden laut Anbieter nicht an Google gesendet.</p></section>
+      <section class="card face-consent-card"><label class="consent-check"><input type="checkbox" id="face-consent" ${faceConsentGranted ? 'checked' : ''}><span>Ich habe die Zustimmung der gefilmten Person(en) zum Live-Scan und zum Speichern des ausgewählten Bildes. Ich drücke „Als Monster merken“ nur mit dieser Zustimmung.</span></label><p class="data-disclaimer">Die Live-Erkennung verarbeitet Kamerabilder auf diesem Gerät. Nur wenn du „Als Monster merken“ drückst, wird ein Gesichtsausschnitt lokal im Browser gespeichert. Es gibt keinen Gesichtsabgleich und keine automatische Wiedererkennung. Bibliothek und Modell werden von dieser App geladen; MediaPipe sendet Nutzungs-/Leistungsmetriken an Google, aber laut Anbieter keine Bildframes.</p></section>
       <div class="section-heading"><h2>Gespeicherte Monster</h2><span class="eyebrow">NUR DIESER BROWSER</span></div><div class="recording-list">${faceRows}</div></div>
       <aside class="tool-side"><section class="card side-card"><div class="side-card-head"><h3>SIMULIERTE ANALYSE</h3><span data-live="face-state">${faceScanActive ? 'LIVE' : 'STANDBY'}</span></div><div class="scan-result"><span class="scan-result-icon">◉</span><strong data-live="face-result">${faceDetections.length ? 'MERKMAL ENTDECKT' : 'WARTE AUF GESICHT'}</strong><small>Face detector · sichtbare Merkmale</small></div><div class="sensor-mini"><span>Erkennung</span><span data-live="face-count">${faceDetections.length}</span></div><div class="sensor-mini"><span>Wärmefarbe</span><span class="heat-red-label">ROT · SIMULIERT</span></div><div class="sensor-mini"><span>Identität</span><span>WIRD NICHT ERKANNT</span></div><div class="sensor-mini"><span>Speicherort</span><span>LOKAL / INDEXEDDB</span></div></section>
       <section class="card side-card"><div class="side-card-head"><h3>EINORDNUNG</h3><span>KEIN THERMALSENSOR</span></div><p class="data-disclaimer">Normale iPhone-Kameras sehen sichtbares Licht und keine Infrarot-Wärme. Das Rot markiert eine erkannte Person als Spiel-Effekt. Eine echte Wärmebildkamera benötigt zusätzliche Infrarot-Hardware.</p><p class="data-disclaimer">Für eine echte Raumtemperatur kannst du im Ghost Scanner den Wert von einem externen Thermometer eintragen.</p></section></aside></div>`;
@@ -374,10 +374,10 @@ function stopCamera() {
 async function loadFaceDetector() {
   if (faceDetector) return faceDetector;
   if (!faceDetectorPromise) faceDetectorPromise = (async () => {
-    const sdkUrl = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/vision_bundle.mjs';
-    const modelUrl = 'https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite';
+    const sdkUrl = './assets/mediapipe/vision_bundle.mjs';
+    const modelUrl = './assets/mediapipe/blaze_face_short_range.tflite';
     const { FilesetResolver, FaceDetector } = await import(sdkUrl);
-    const vision = await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm');
+    const vision = await FilesetResolver.forVisionTasks('./assets/mediapipe/wasm');
     faceDetector = await FaceDetector.createFromOptions(vision, {
       baseOptions: { modelAssetPath: modelUrl, delegate: 'CPU' },
       runningMode: 'VIDEO',
@@ -544,8 +544,8 @@ function updateRandomGhost() {
     randomGhostSpawnAt = now + 1900 + Math.random() * 5100;
   }
   if (!randomGhostHideAt && now >= randomGhostSpawnAt) {
-    entity.style.left = `${19 + Math.random() * 61}%`;
-    entity.style.top = `${22 + Math.random() * 47}%`;
+    entity.style.left = `${25 + Math.random() * 50}%`;
+    entity.style.top = `${27 + Math.random() * 38}%`;
     entity.hidden = false;
     randomGhostHideAt = now + 1400 + Math.random() * 1900;
   }
