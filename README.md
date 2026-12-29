@@ -15,11 +15,13 @@ Danach `http://localhost:8000` aufrufen. Kamera, Mikrofon und iPhone-Bewegungsse
 ## Funktionen
 
 - Leitstand mit Modulen, aktuellem Fall und den letzten Protokolleinträgen.
-- Ghost Scanner und Spider Vision mit echter Kameravorschau, Aufnahme von Snapshots und grafischen Analyse-Overlays.
+- Ghost Scanner und Spider Vision mit echter Kameravorschau, zufällig eingeblendeten und ausdrücklich simulierten Erscheinungen, Snapshots und lokalen Ereignisprotokollen.
+- Face Scan mit lokaler Gesichtsdetektion, rotem Wärme-Look und freiwilligem Speichern eines ausgewählten Gesichtsausschnitts als Monsterziel.
 - EVP Recorder mit echter Mikrofonaufnahme, Live-Wellenform, Wiedergabe und lokal gespeicherten Clips.
 - Spirit Box mit erzeugtem Web-Audio-Frequenzrauschen; sie empfängt keine Radiosender.
 - Alice Box mit anwählbaren und regelbaren, erzeugten Audiotönen.
-- Sound Detector mit Mikrofonpegel und grob berechneten Low-, Mid- und High-Frequenzbereichen.
+- Sound Detector mit echtem relativen Mikrofonpegel in dBFS und grob berechneten Low-, Mid- und High-Frequenzbereichen.
+- Manuelle Erfassung eines extern gemessenen Temperaturwerts.
 - Ermittlungslog mit Zeitstempeln, Medienbelegen, fortsetzbaren Akten und JSON-Metadatenexport.
 - PWA-Manifest und Service Worker für den Offline-Aufruf der Oberfläche nach dem ersten Laden.
 
@@ -27,7 +29,11 @@ Danach `http://localhost:8000` aufrufen. Kamera, Mikrofon und iPhone-Bewegungsse
 
 Kamerabilder, Audio und Untersuchungsmetadaten bleiben lokal in diesem Browser. Sie werden nicht an einen Server übertragen. Gelöschte Browserdaten können auch diese Belege entfernen.
 
-Kameravorschau, Mikrofonpegel, Audiofrequenzbereiche und Bewegung stammen bei erteilter Berechtigung vom Gerät. Der Aktivitätsindex und EMF-Werte sind Simulationen. iPhones stellen dieser Web-App keinen EMF- oder Umgebungstemperatursensor bereit. Kamera und Ton werden nicht zur Geistererkennung verwendet.
+Kameravorschau, Mikrofonpegel, Audiofrequenzbereiche und Bewegung stammen bei erteilter Berechtigung vom Gerät. Die Dezibelanzeige ist dBFS (digitaler Mikrofonpegel), keine kalibrierte Messung des Schalldrucks in dB SPL. Der Aktivitätsindex, zufällige Erscheinungen und EMF-Werte sind Simulationen.
+
+Face Scan fragt vor dem Start nach Zustimmung. Der MediaPipe-Face-Detector verarbeitet Frames auf dem Gerät; Gesichtsbilder werden nur auf Knopfdruck in der lokalen Browser-Datenbank gespeichert. Die App erstellt keine biometrischen Vorlagen und erkennt Personen nicht wieder. Für den Detector werden Bibliothek und Modell von jsDelivr/Google geladen; laut MediaPipe Privacy Notice werden Nutzungs-/Leistungsmetriken an Google gesendet, nicht jedoch die Bildframes.
+
+Ein iPhone-Webbrowser stellt keinen Umgebungstemperatursensor bereit. Der Scanner kann daher einen von einem externen Thermometer abgelesenen Wert protokollieren. Die rote Wärmebild-Optik hebt erkannte Gesichter als Gestaltungseffekt hervor; sie zeigt keine gemessene Temperatur. Echte Wärmebilder benötigen eine kompatible externe Infrarotkamera. EMF-Messung und Geistererkennung sind nicht verfügbar.
 
 ## Bereitstellung
 

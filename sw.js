@@ -1,4 +1,4 @@
-const CACHE = 'ghost-activity-v1';
+const CACHE = 'ghost-activity-v2';
 const FILES = ['./', './index.html', './styles.css', './app.js', './manifest.webmanifest', './assets/icon.svg', './assets/icon-180.png', './assets/field-ambience.wav'];
 
 self.addEventListener('install', event => {

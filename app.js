@@ -6,6 +6,7 @@ const navItems = [
   { id: 'home', label: 'Leitstand', icon: '⌂', group: 'FIELD TERMINAL' },
   { id: 'scanner', label: 'Ghost Scanner', icon: '◎' },
   { id: 'tracking', label: 'Spider Vision', icon: '⌖' },
+  { id: 'faces', label: 'Face Scan', icon: '◉' },
   { id: 'evp', label: 'EVP Recorder', icon: '◖' },
   { id: 'spirit', label: 'Spirit Box', icon: '〰' },
   { id: 'alice', label: 'Alice Box', icon: '⌁' },
@@ -20,6 +21,8 @@ const defaultState = {
   openInvestigationId: null,
   investigations: [],
   recordings: [],
+  savedFaces: [],
+  temperatureC: null,
   settings: { ambience: true, effects: true }
 };
 
@@ -64,6 +67,15 @@ let lastPeakLog = 0;
 let motionValue = null;
 let motionPermission = 'not-asked';
 let installedPrompt = null;
+let randomGhostSpawnAt = Date.now() + 1800;
+let randomGhostHideAt = 0;
+let faceDetector = null;
+let faceDetectorPromise = null;
+let faceScanActive = false;
+let faceConsentGranted = false;
+let faceLoopHandle = null;
+let faceLastFrameAt = 0;
+let faceDetections = [];
 
 function persist() {
   localStorage.setItem(STORE_KEY, JSON.stringify({
@@ -71,6 +83,8 @@ function persist() {
     openInvestigationId: state.openInvestigationId,
     investigations: state.investigations,
     recordings: state.recordings,
+    savedFaces: state.savedFaces,
+    temperatureC: state.temperatureC,
     settings: state.settings
   }));
 }
@@ -128,6 +142,16 @@ async function loadAsset(id) {
   });
 }
 
+async function deleteAsset(id) {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(DB_STORE, 'readwrite');
+    tx.objectStore(DB_STORE).delete(id);
+    tx.oncomplete = resolve;
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
 function showToast(message) {
   toastEl.textContent = message;
   toastEl.classList.add('visible');
@@ -147,13 +171,13 @@ function render() {
     return makeNavButton(item);
   }).join('');
   const current = session();
-  const pageTitles = { home: 'Field Terminal', scanner: 'Ghost Scanner', tracking: 'Spider Vision', evp: 'EVP Recorder', spirit: 'Spirit Box', alice: 'Alice Box', sound: 'Sound Detector', history: 'Ermittlungslog', 'history-detail': 'Ermittlungsdetails', settings: 'Systemeinstellungen' };
-  const mobileItems = ['home', 'scanner', 'evp', 'sound', 'history'].map(id => makeNavButton(navItems.find(item => item.id === id), true)).join('');
+  const pageTitles = { home: 'Field Terminal', scanner: 'Ghost Scanner', tracking: 'Spider Vision', faces: 'Face Scan', evp: 'EVP Recorder', spirit: 'Spirit Box', alice: 'Alice Box', sound: 'Sound Detector', history: 'Ermittlungslog', 'history-detail': 'Ermittlungsdetails', settings: 'Systemeinstellungen' };
+  const mobileItems = ['home', 'scanner', 'faces', 'sound', 'history'].map(id => makeNavButton(navItems.find(item => item.id === id), true)).join('');
   root.innerHTML = `<div class="shell">
     <aside class="sidebar">
       <div class="brand">${iconMark()}<div><div class="brand-name">GHOST ACTIVITY</div><div class="brand-sub">FIELD ANALYSIS SYSTEM</div></div></div>
       <div class="nav-section">FIELD TERMINAL</div>
-      <div class="nav-list">${navItems.filter(item => ['home','scanner','tracking','evp','spirit','alice','sound'].includes(item.id)).map(makeNavButton).join('')}</div>
+      <div class="nav-list">${navItems.filter(item => ['home','scanner','tracking','faces','evp','spirit','alice','sound'].includes(item.id)).map(makeNavButton).join('')}</div>
       <div class="nav-spacer"></div><div class="nav-section">ARCHIVE</div>
       <div class="nav-list">${navItems.filter(item => ['history','settings'].includes(item.id)).map(makeNavButton).join('')}</div>
       <div class="sidebar-bottom"><div class="session-card"><div class="eyebrow">AKTIVE ERMITTLUNG</div><strong><i class="session-indicator"></i>${escapeHTML(current?.name || 'Keine Ermittlung aktiv')}</strong><div class="session-date">${current ? dateLabel(current.startedAt) : 'Bereit für einen neuen Einsatz'}</div></div></div>
@@ -172,6 +196,7 @@ function renderPage() {
   switch (state.page) {
     case 'scanner': return renderScanner();
     case 'tracking': return renderTracking();
+    case 'faces': return renderFaceScan();
     case 'evp': return renderEVP();
     case 'spirit': return renderSpirit();
     case 'alice': return renderAlice();
@@ -194,6 +219,7 @@ function renderHome() {
   const modules = [
     ['scanner','◎','GHOST SCANNER','Kamera-Overlay & Live-Sensorwerte','LIVE IMAGING'],
     ['tracking','⌖','SPIDER VISION','Auffälligkeiten im Kamerabild markieren','TRACKING'],
+    ['faces','◉','FACE SCAN','Gesichter lokal finden und als Monster merken','LOKALE ANALYSE'],
     ['spirit','〰','SPIRIT BOX','Simulierte Frequenzsuche','RADIO SWEEP'],
     ['alice','⌁','ALICE BOX','Audiokanäle & Frequenzsteuerung','SIGNAL LAB'],
     ['evp','◖','EVP RECORDER','Audio aufnehmen und wieder anhören',`${recordingCount} CLIPS`],
@@ -201,37 +227,37 @@ function renderHome() {
   ];
   return `${pageHead('MOBILES UNTERSUCHUNGSTERMINAL','Die Nacht beginnt hier.','Kamera, Audiowerkzeuge und ein lokales Untersuchungslog in einem Field Kit. Alle Geisterindikatoren sind ausdrücklich experimentell simuliert.',session() ? `AKTIVE AKTE <strong>${escapeHTML(session().name)}</strong>` : 'STATUS <strong>BEREIT</strong>')}
     <div class="hero-grid">
-      <section class="card hero-panel"><div class="hero-orbit"><i class="cross"></i><i class="orbit-dot"></i><i class="orbit-core"></i></div><div class="hero-copy"><div class="hero-kicker">◈ FIELD KIT / UNIT 07</div><h2 class="hero-title">Unbekanntes sichtbar machen.</h2><p class="hero-desc">Starte eine neue Untersuchung, erfasse echte Kamera- und Audiodaten und protokolliere Auffälligkeiten mit Zeitstempel.</p><div class="hero-actions"><button class="button primary" data-action="start-investigation">Neue Ermittlung starten <span>↗</span></button><button class="button" data-page="scanner">Scanner öffnen</button></div></div></section>
+      <section class="card hero-panel"><div class="hero-orbit"><i class="cross"></i><i class="orbit-dot"></i><i class="orbit-core"></i></div><div class="hero-copy"><div class="hero-kicker">◈ FIELD KIT / UNIT 07</div><h2 class="hero-title">Unbekanntes sichtbar machen.</h2><p class="hero-desc">Starte eine Untersuchung, prüfe Live-Kamera und Mikrofon und sichere manuell markierte Ziele in deiner lokalen Akte.</p><div class="hero-actions"><button class="button primary" data-action="start-investigation">Neue Ermittlung starten <span>↗</span></button><button class="button" data-page="scanner">Scanner öffnen</button></div></div></section>
       <section class="card status-panel"><div class="status-head"><h3>GERÄTESTATUS</h3><span class="status-live">● BEREIT</span></div><div class="status-body"><div class="status-row"><span class="status-label">Kamera</span><span class="status-value" data-live="camera-status">BEREIT</span></div><div class="status-row"><span class="status-label">Mikrofon</span><span class="status-value" data-live="mic-status">INAKTIV</span></div><div class="status-row"><span class="status-label">Aktivitätsindex</span><span class="status-value"><span data-live="activity">24</span><span class="data-type">SIM</span></span></div><div class="status-row"><span class="status-label">Protokollierte Funde</span><span class="status-value">${session()?.evidence.length || 0}</span></div></div></section>
     </div>
-    <div class="section-heading"><h2>Untersuchungsgeräte</h2><span class="eyebrow">06 MODULE · BROWSER SENSORS</span></div>
+    <div class="section-heading"><h2>Untersuchungsgeräte</h2><span class="eyebrow">07 MODULE · BROWSER SENSORS</span></div>
     <div class="module-grid">${modules.map(([id,icon,title,desc,tag]) => `<button class="card module-card" data-page="${id}"><div class="module-top"><span class="module-icon">${icon}</span><span class="module-tag">${tag}</span></div><h3>${title}</h3><p>${desc}</p></button>`).join('')}</div>
     <div class="section-heading"><h2>Letzte Protokolleinträge</h2><button class="text-button" data-page="history">Archiv öffnen →</button></div>
     <section class="card recent-list">${eventRows}</section>
-    <p class="footer-note">Hinweis: Die Kamera kann keine Geister erkennen. Paranormale Aktivitäts- und EMF-Anzeigen sind Simulationen; Mikrofon- und Bewegungsdaten stammen nur dann von echten Gerätesensoren, wenn du den Zugriff erlaubst.</p>`;
+    <p class="footer-note">Hinweis: Zufällige Geisteranzeigen und EMF-Werte sind Simulationen. Face Scan erkennt sichtbare Gesichter lokal, identifiziert aber keine Person. Der Sound Detector misst echte Mikrofonpegel in dBFS. Die Kamera kann keine Wärme messen.</p>`;
 }
 
 function renderEvidenceRow(event) {
-  const icons = { 'Audioaufnahme': '◖', 'Foto': '▣', 'Auffälligkeit': '⌖', 'Geräuschspitze': '≋', 'Notiz': '✎' };
+  const icons = { 'Audioaufnahme': '◖', 'Foto': '▣', 'Auffälligkeit': '⌖', 'Geräuschspitze': '≋', 'Notiz': '✎', 'Gesichtsscan': '◉', 'Temperaturmessung': '°' };
   return `<div class="evidence-row"><div class="event-icon">${icons[event.type] || '◈'}</div><div><div class="event-title">${escapeHTML(event.title)}</div><div class="event-sub">${escapeHTML(event.detail)}</div></div><div class="event-time">${clockLabel(new Date(event.at))}</div></div>`;
 }
 
-function cameraStage({ tracking = false } = {}) {
+function cameraStage({ tracking = false, face = false } = {}) {
   return `<div class="camera-stage ${tracking ? 'tracking-stage' : ''} ${cameraStream ? 'camera-on' : ''}" id="camera-stage">
-    <video id="camera-feed" autoplay playsinline muted aria-hidden="true"></video><div class="scan-beam"></div><div class="stage-corner tl"></div><div class="stage-corner tr"></div><div class="stage-corner bl"></div><div class="stage-corner br"></div>
-    <div class="stage-topline"><span>VISUAL FEED / ${tracking ? 'TRACKING MODE' : 'ANALYSIS MODE'}</span><span class="stage-badge">${cameraStream ? 'CAMERA LIVE' : 'SIMULATION OVERLAY'}</span></div>
-    <div class="reticle"><i class="reticle-cross"></i></div>${tracking ? '<div class="heatmap"></div><div class="track-target"><div class="target-info">UNKNOWN ENTITY · EXPERIMENTAL</div></div><div class="tracking-label"><span>LAST DETECTED</span> <b>--:--</b><br><span>ACTIVITY</span> <b data-live="activity">24%</b><br><span>SIGNAL</span> <b data-live="signal">24%</b></div>' : '<div class="marker"><span class="marker-label">ANOMALY / SIMULATED</span></div>'}
+    <video id="camera-feed" autoplay playsinline muted aria-hidden="true"></video><canvas class="vision-overlay" id="vision-overlay" aria-hidden="true"></canvas><div class="scan-beam"></div><div class="stage-corner tl"></div><div class="stage-corner tr"></div><div class="stage-corner bl"></div><div class="stage-corner br"></div>
+    <div class="stage-topline"><span>VISUAL FEED / ${face ? 'FACE SCAN' : tracking ? 'TRACKING MODE' : 'ANALYSIS MODE'}</span><span class="stage-badge">${cameraStream ? 'CAMERA LIVE' : 'WAITING FOR CAMERA'}</span></div>
+    <div class="reticle"><i class="reticle-cross"></i></div><button class="random-entity" data-random-entity data-action="save-random-entity" hidden><span class="random-cross">⌖</span><b>SIMULIERTE ERSCHEINUNG</b><small>ANTIPPEN · ALS FUND SPEICHERN</small></button>${tracking ? '<div class="tracking-label"><span>LETZTES ZIEL</span> <b>RANDOM · SIM</b><br><span>AKTIVITÄT</span> <b data-live="activity">24%</b><br><span>SIGNAL</span> <b data-live="signal">24%</b></div>' : ''}
     <div class="stage-empty"><div class="camera-glyph">◎</div><strong>Kamerabild nicht verbunden</strong><span>Aktiviere die Kamera, um den Live-Feed unter dem Analyse-Overlay anzuzeigen.</span></div>
-    <div class="stage-data"><div>IMAGING<strong data-live="camera-status">${cameraStream ? 'LIVE PREVIEW' : 'WAITING FOR CAMERA'}</strong></div><div>ANOMALY INDEX<strong><span data-live="activity">${activityValue}</span> / 100 · SIMULIERT</strong></div><div>ENVIRONMENT<strong>TEMPERATUR — / NICHT VERFÜGBAR</strong></div></div>
+    <div class="stage-data"><div>IMAGING<strong data-live="camera-status">${cameraStream ? 'LIVE PREVIEW' : 'WAITING FOR CAMERA'}</strong></div><div>ANOMALY INDEX<strong><span data-live="activity">${activityValue}</span> / 100 · SIMULIERT</strong></div><div>UMGEBUNGSTEMP.<strong><span data-live="temp">${state.temperatureC == null ? '—' : Number(state.temperatureC).toFixed(1)}</span> °C · MANUELL</strong></div></div>
   </div>`;
 }
 
 function renderScanner() {
   return `${pageHead('DEVICE 01 / OPTICAL ANALYSIS','Ghost Scanner','Echte Kameravorschau und Gerätewerte werden getrennt von simulierten Geisterindikatoren dargestellt.',`AKTIVITÄT <strong data-live="activity">${activityValue}% · SIM</strong>`)}
     <div class="tool-layout"><div class="tool-main">${cameraStage()}<div class="stage-toolbar"><div class="toolbar-group"><button class="button primary" data-action="toggle-camera">${cameraStream ? 'Kamera stoppen' : 'Kamera aktivieren'}</button><button class="button" data-action="capture">⌾ Snapshot sichern</button><button class="button" data-action="log-anomaly">Auffälligkeit protokollieren</button></div><div class="toolbar-group"><button class="button small-button ${state.settings.ambience ? '' : 'ghost'}" data-action="toggle-ambience">${state.settings.ambience ? '♫ Atmosphäre an' : '♫ Atmosphäre aus'}</button><button class="button small-button ${state.settings.effects ? '' : 'ghost'}" data-action="toggle-effects">◉ Effekte ${state.settings.effects ? 'an' : 'aus'}</button></div></div>
-      <div class="metric-grid"><div class="metric-card"><div class="metric-label">EMF · Simuliert</div><div class="metric-value"><span data-live="emf">${emfValue.toFixed(2)}</span><em>mG</em></div><div class="metric-type sim">● KEIN iPhone-EMF-SENSOR</div></div><div class="metric-card"><div class="metric-label">Geräuschpegel</div><div class="metric-value"><span data-live="db">—</span><em>dB</em></div><div class="metric-type">MIKROFON · ECHTER INPUT</div></div><div class="metric-card"><div class="metric-label">Bewegung</div><div class="metric-value"><span data-live="motion">—</span><em>m/s²</em></div><div class="metric-type">${motionValue == null ? 'SENSOR NOCH NICHT FREIGEGEBEN' : 'CORE MOTION / BROWSER'}</div></div><div class="metric-card"><div class="metric-label">Temperatur</div><div class="metric-value">—<em>°C</em></div><div class="metric-type">KEIN GERÄTESENSOR VERFÜGBAR</div></div></div></div>
+      <div class="metric-grid"><div class="metric-card"><div class="metric-label">EMF · Simuliert</div><div class="metric-value"><span data-live="emf">${emfValue.toFixed(2)}</span><em>mG</em></div><div class="metric-type sim">● KEIN iPhone-EMF-SENSOR</div></div><div class="metric-card"><div class="metric-label">Mikrofonpegel</div><div class="metric-value"><span data-live="db">—</span><em>dBFS</em></div><div class="metric-type">ECHTER DIGITALER INPUT</div></div><div class="metric-card"><div class="metric-label">Bewegung</div><div class="metric-value"><span data-live="motion">—</span><em>m/s²</em></div><div class="metric-type">${motionValue == null ? 'SENSOR NOCH NICHT FREIGEGEBEN' : 'CORE MOTION / BROWSER'}</div></div><div class="metric-card"><div class="metric-label">Temperatur</div><div class="metric-value"><span data-live="temp">${state.temperatureC == null ? '—' : Number(state.temperatureC).toFixed(1)}</span><em>°C</em></div><div class="metric-type">EXTERN GEMESSEN · MANUELL</div></div></div></div>
       <aside class="tool-side"><section class="card side-card"><div class="side-card-head"><h3>AKTIVITÄTSINDEX</h3><span>SIMULIERT</span></div><div class="large-db"><span data-live="activity">${activityValue}</span><span>/ 100</span></div><div class="signal-bar"><i data-live-width="activity" style="width:${activityValue}%"></i></div><div class="signal-scale"><span>BASELINE</span><span>ELEVATED</span><span>HIGH</span></div><p class="data-disclaimer"><strong>Experimentelle Anzeige.</strong> Kein Nachweis für paranormale Aktivität. Der Index wird in der App simuliert.</p></section>
-      <section class="card side-card"><div class="side-card-head"><h3>SENSOR INPUTS</h3><span>LIVE</span></div><div class="sensor-mini"><span>Camera feed</span><span data-live="camera-status">${cameraStream ? 'LIVE' : 'OFF'}</span></div><div class="sensor-mini"><span>Audio level</span><span data-live="db">— dB</span></div><div class="sensor-mini"><span>Device motion</span><span data-live="motion">—</span></div><div class="sensor-mini"><span>Temperature</span><span class="sensor-unavailable">NOT AVAILABLE</span></div><div class="sensor-mini"><span>EMF hardware</span><span class="sensor-unavailable">NOT AVAILABLE</span></div><button class="button small-button" style="margin-top:11px;width:100%" data-action="request-motion">Bewegungssensor freigeben</button></section>
+      <section class="card side-card"><div class="side-card-head"><h3>SENSOR INPUTS</h3><span>LIVE</span></div><div class="sensor-mini"><span>Camera feed</span><span data-live="camera-status">${cameraStream ? 'LIVE' : 'OFF'}</span></div><div class="sensor-mini"><span>Audio level</span><span><span data-live="db">—</span> dBFS</span></div><div class="sensor-mini"><span>Device motion</span><span data-live="motion">—</span></div><div class="sensor-mini"><span>Temperature</span><span><span data-live="temp">${state.temperatureC == null ? '—' : Number(state.temperatureC).toFixed(1)}</span> °C</span></div><div class="sensor-mini"><span>EMF hardware</span><span class="sensor-unavailable">NOT AVAILABLE</span></div><button class="button small-button" style="margin-top:11px;width:100%" data-action="request-motion">Bewegungssensor freigeben</button><div class="temperature-entry"><label for="temperature-input">Wert vom externen Thermometer</label><div><input id="temperature-input" type="number" min="-50" max="100" step="0.1" inputmode="decimal" placeholder="z. B. 21,5"><button class="button small-button" data-action="log-temperature">Speichern</button></div><p class="data-disclaimer">iPhone und Safari stellen keinen Raumtemperatursensor bereit.</p></div></section>
       <section class="card side-card"><div class="side-card-head"><h3>SCAN ACTIVITY</h3><span>VISUAL EFFECT</span></div><p class="data-disclaimer">Bewegte Scanlinien und Zielmarkierungen sind UI-Effekte. Die Kamera liefert ein normales Videobild ohne Geistererkennung.</p></section></aside></div>`;
 }
 
@@ -240,37 +266,49 @@ function renderTracking() {
     <div class="tool-layout"><div class="tool-main">${cameraStage({ tracking: true })}<div class="stage-toolbar"><div class="toolbar-group"><button class="button primary" data-action="toggle-camera">${cameraStream ? 'Kamera stoppen' : 'Kamera aktivieren'}</button><button class="button" data-action="log-anomaly">Ziel als Fund speichern</button></div><div class="toolbar-group"><button class="button small-button" data-action="capture">⌾ Snapshot</button></div></div>
       <div class="metric-grid"><div class="metric-card"><div class="metric-label">Entity</div><div class="metric-value" style="font-size:13px">UNKNOWN</div><div class="metric-type sim">SIMULIERTE MARKIERUNG</div></div><div class="metric-card"><div class="metric-label">Signalstärke</div><div class="metric-value"><span data-live="signal">${activityValue}</span><em>%</em></div><div class="metric-type sim">SIMULIERTER WERT</div></div><div class="metric-card"><div class="metric-label">Ort</div><div class="metric-value" style="font-size:12px">MANUELL</div><div class="metric-type">KEIN GPS-LABEL ERFUNDEN</div></div><div class="metric-card"><div class="metric-label">Letzter Treffer</div><div class="metric-value" style="font-size:14px">--:--</div><div class="metric-type">NUR NACH MANUELLER ERFASSUNG</div></div></div></div>
       <aside class="tool-side"><section class="card side-card"><div class="side-card-head"><h3>TARGET PROFILE</h3><span>DEMO</span></div><div class="sensor-mini"><span>Classification</span><span>UNKNOWN</span></div><div class="sensor-mini"><span>Activity</span><span class="sim" data-live="activity">${activityValue}% · SIM</span></div><div class="sensor-mini"><span>Location</span><span>NOT SET</span></div><div class="sensor-mini"><span>Confidence</span><span>NOT MEASURED</span></div><p class="data-disclaimer">Das Overlay markiert eine beispielhafte Stelle im Bild. Es wertet keine Entitäten aus.</p></section>
-      <section class="card side-card"><div class="side-card-head"><h3>HEATMAP</h3><span>VISUAL ONLY</span></div><p class="data-disclaimer">Die Heatmap pulsiert als visuelles Gestaltungselement und bildet keine Kamera- oder Wärmebildmessung ab.</p></section></aside></div>`;
+      <section class="card side-card"><div class="side-card-head"><h3>RANDOM EVENT</h3><span>VISUAL EFFECT</span></div><p class="data-disclaimer">Mit laufender Kamera taucht zufällig eine simulierte Erscheinung an einer wechselnden Stelle auf. Tippe auf die Markierung, um sie als Fund zu protokollieren.</p></section><section class="card side-card"><div class="side-card-head"><h3>WÄRMEBILD</h3><span>EXTERNE HARDWARE NÖTIG</span></div><p class="data-disclaimer">Die rote Wärmefarbe in Face Scan markiert erkannte Gesichter als Look. Sie misst keine Wärme. Für echte Wärmebilder braucht es einen kompatiblen Infrarotsensor.</p><button class="button small-button" data-page="faces" style="width:100%;margin-top:10px">Face Scan öffnen →</button></section></aside></div>`;
+}
+
+function renderFaceScan() {
+  const savedFaces = state.savedFaces || [];
+  const faceRows = savedFaces.length ? savedFaces.map(face => `<div class="recording-card face-record"><div class="face-thumb">◉</div><div class="recording-info"><div class="recording-name">${escapeHTML(face.name)} · MONSTER</div><div class="recording-meta">${dateLabel(face.createdAt)} · NUR AUF DIESEM GERÄT</div></div><div class="recording-actions"><button class="button small-button" data-view-asset="${face.assetId}">Ansehen</button><button class="button small-button danger" data-delete-face="${face.id}">Vergessen</button></div></div>`).join('') : '<div class="empty-state">Noch kein Gesicht gespeichert. Nach einer Erkennung kannst du mit „Als Monster merken“ ein Bild lokal ablegen.</div>';
+  return `${pageHead('DEVICE 03 / LOCAL FACE DETECTION','Face Scan','Erkennt Gesichter im Livebild und färbt sie rot ein. Das ist ein Wärmebild-Look, keine Temperaturmessung und keine Identifizierung.',`${savedFaces.length} <strong>LOKALE ZIELE</strong>`)}
+    <div class="tool-layout"><div class="tool-main">${cameraStage({ face: true })}<div class="face-status-row"><span class="face-status-dot"></span><span data-live="face-status">${faceScanActive ? 'ANALYSE LÄUFT' : 'BEREIT · ZUSTIMMUNG ERFORDERLICH'}</span><b><span data-live="face-count">${faceDetections.length}</span> GESICHTER</b></div>
+      <div class="stage-toolbar"><div class="toolbar-group"><button class="button primary" data-action="toggle-face-scan">${faceScanActive ? 'Scan stoppen' : 'Face Scan starten'}</button><button class="button danger" data-action="save-face-monster" ${faceDetections.length && faceScanActive ? '' : 'disabled'}>Als Monster merken</button></div><span class="audio-status">ON-DEVICE DETECTION</span></div>
+      <section class="card face-consent-card"><label class="consent-check"><input type="checkbox" id="face-consent" ${faceConsentGranted ? 'checked' : ''}><span>Ich habe die Zustimmung der gefilmten Person(en) zum Live-Scan und zum Speichern des ausgewählten Bildes. Ich drücke „Als Monster merken“ nur mit dieser Zustimmung.</span></label><p class="data-disclaimer">Die Live-Erkennung verarbeitet Kamerabilder auf diesem Gerät. Nur wenn du „Als Monster merken“ drückst, wird ein Gesichtsausschnitt lokal im Browser gespeichert. Es gibt keinen Gesichtsabgleich und keine automatische Wiedererkennung. Die MediaPipe-Bibliothek lädt Code/Modell über Google-CDN und sendet Nutzungs-/Leistungsmetriken; Bildframes werden laut Anbieter nicht an Google gesendet.</p></section>
+      <div class="section-heading"><h2>Gespeicherte Monster</h2><span class="eyebrow">NUR DIESER BROWSER</span></div><div class="recording-list">${faceRows}</div></div>
+      <aside class="tool-side"><section class="card side-card"><div class="side-card-head"><h3>SIMULIERTE ANALYSE</h3><span data-live="face-state">${faceScanActive ? 'LIVE' : 'STANDBY'}</span></div><div class="scan-result"><span class="scan-result-icon">◉</span><strong data-live="face-result">${faceDetections.length ? 'MERKMAL ENTDECKT' : 'WARTE AUF GESICHT'}</strong><small>Face detector · sichtbare Merkmale</small></div><div class="sensor-mini"><span>Erkennung</span><span data-live="face-count">${faceDetections.length}</span></div><div class="sensor-mini"><span>Wärmefarbe</span><span class="heat-red-label">ROT · SIMULIERT</span></div><div class="sensor-mini"><span>Identität</span><span>WIRD NICHT ERKANNT</span></div><div class="sensor-mini"><span>Speicherort</span><span>LOKAL / INDEXEDDB</span></div></section>
+      <section class="card side-card"><div class="side-card-head"><h3>EINORDNUNG</h3><span>KEIN THERMALSENSOR</span></div><p class="data-disclaimer">Normale iPhone-Kameras sehen sichtbares Licht und keine Infrarot-Wärme. Das Rot markiert eine erkannte Person als Spiel-Effekt. Eine echte Wärmebildkamera benötigt zusätzliche Infrarot-Hardware.</p><p class="data-disclaimer">Für eine echte Raumtemperatur kannst du im Ghost Scanner den Wert von einem externen Thermometer eintragen.</p></section></aside></div>`;
 }
 
 function renderEVP() {
   const list = state.recordings.length ? state.recordings.map(item => `<div class="recording-card"><div class="recording-info"><div class="recording-name">${escapeHTML(item.name)}</div><div class="recording-meta">${dateLabel(item.createdAt)} · ${formatDuration(item.duration)} · LOKAL GESPEICHERT</div></div><div class="recording-actions"><button class="button small-button" data-play-asset="${item.assetId}">▶ Abspielen</button><button class="button small-button" data-download-asset="${item.assetId}" data-download-name="${escapeHTML(item.name)}">↓</button></div></div>`).join('') : '<div class="empty-state">Noch keine Aufnahmen. Audio wird erst nach deiner Freigabe über das Mikrofon aufgenommen und lokal auf diesem Gerät gespeichert.</div>';
-  return `${pageHead('DEVICE 03 / AUDIO CAPTURE','EVP Recorder','Nimm Umgebungsgeräusche mit dem echten Mikrofon auf, markiere Zeitpunkte und untersuche Clips später erneut.',`${state.recordings.length} <strong>LOKALE AUFNAHMEN</strong>`)}
-    <div class="tool-layout"><div class="tool-main"><section class="card audio-console"><div class="audio-top"><div><div class="eyebrow">LIVE INPUT / MIC</div><h2 style="margin-top:8px">Aufnahmegerät</h2></div><div class="audio-status" data-live="rec-status">${recorder?.state === 'recording' ? '● AUFNAHME LÄUFT' : '● BEREIT'}</div></div><div class="wave-wrap"><canvas id="waveform" aria-label="Live-Audiowellenform"></canvas></div><div class="rec-controls"><button class="button primary" data-action="record" ${recorder?.state === 'recording' ? 'disabled' : ''}>● Aufnahme starten</button><button class="button danger" data-action="stop-recording" ${recorder?.state === 'recording' ? '' : 'disabled'}>■ Stoppen</button><button class="button" data-action="mark-audio" ${recorder?.state === 'recording' ? '' : 'disabled'}>⚑ Auffälligkeit markieren</button><div class="rec-time" data-live="rec-time">${recorder?.state === 'recording' ? formatDuration((Date.now() - recordingStarted) / 1000) : '00:00'}</div></div><div class="level-line"><span>INPUT LEVEL</span><div class="level-meter"><i data-live-width="mic-level"></i></div><span data-live="db">— dB</span></div></section>
+  return `${pageHead('DEVICE 04 / AUDIO CAPTURE','EVP Recorder','Nimm Umgebungsgeräusche mit dem echten Mikrofon auf, markiere Zeitpunkte und untersuche Clips später erneut.',`${state.recordings.length} <strong>LOKALE AUFNAHMEN</strong>`)}
+    <div class="tool-layout"><div class="tool-main"><section class="card audio-console"><div class="audio-top"><div><div class="eyebrow">LIVE INPUT / MIC</div><h2 style="margin-top:8px">Aufnahmegerät</h2></div><div class="audio-status" data-live="rec-status">${recorder?.state === 'recording' ? '● AUFNAHME LÄUFT' : '● BEREIT'}</div></div><div class="wave-wrap"><canvas id="waveform" aria-label="Live-Audiowellenform"></canvas></div><div class="rec-controls"><button class="button primary" data-action="record" ${recorder?.state === 'recording' ? 'disabled' : ''}>● Aufnahme starten</button><button class="button danger" data-action="stop-recording" ${recorder?.state === 'recording' ? '' : 'disabled'}>■ Stoppen</button><button class="button" data-action="mark-audio" ${recorder?.state === 'recording' ? '' : 'disabled'}>⚑ Auffälligkeit markieren</button><div class="rec-time" data-live="rec-time">${recorder?.state === 'recording' ? formatDuration((Date.now() - recordingStarted) / 1000) : '00:00'}</div></div><div class="level-line"><span>INPUT LEVEL</span><div class="level-meter"><i data-live-width="mic-level"></i></div><span><span data-live="db">—</span> dBFS</span></div></section>
     <div class="section-heading"><h2>Aufnahmebibliothek</h2><span class="eyebrow">DIESER BROWSER</span></div><div class="recording-list">${list}</div></div>
     <aside class="tool-side"><section class="card side-card"><div class="side-card-head"><h3>CAPTURE DETAILS</h3><span>WEB AUDIO</span></div><div class="sensor-mini"><span>Audioquelle</span><span>GERÄTEMIKROFON</span></div><div class="sensor-mini"><span>Speicherung</span><span>LOKAL / INDEXEDDB</span></div><div class="sensor-mini"><span>Wortanalyse</span><span class="sensor-unavailable">NICHT AUTOMATISCH</span></div><p class="data-disclaimer">Kein Spektrogramm mit semantischer Auswertung. Frequenzbereiche lassen sich im Sound Detector live prüfen.</p></section><section class="card side-card"><div class="side-card-head"><h3>INVESTIGATION LOG</h3><span>${session() ? 'ACTIVE' : 'AUTO'}</span></div><p class="data-disclaimer">Neue Aufnahmeclips werden mit Zeitstempel der aktuellen Ermittlung zugeordnet. Ohne aktive Ermittlung wird automatisch eine Akte erstellt.</p></section></aside></div>`;
 }
 
 function frequencyWave() { return `<div class="frequency-wave">${Array.from({ length: 37 }, () => '<i></i>').join('')}</div>`; }
 function renderSpirit() {
-  return `${pageHead('DEVICE 04 / RADIO SWEEP','Spirit Box','Ein digital erzeugtes Scan-Signal durchläuft Frequenzen. Es werden keine echten Radiosender gescannt und keine Geisterwörter erkannt.','AUDIO OUTPUT <strong>SIMULATION</strong>')}
+  return `${pageHead('DEVICE 05 / RADIO SWEEP','Spirit Box','Ein digital erzeugtes Scan-Signal durchläuft Frequenzen. Es werden keine echten Radiosender gescannt und keine Geisterwörter erkannt.','AUDIO OUTPUT <strong>SIMULATION</strong>')}
     <div class="tool-layout"><div class="tool-main"><section class="card audio-console"><div class="eyebrow">EXPERIMENTAL FREQUENCY SEARCH</div><div class="frequency-screen ${spirit ? 'running' : ''}" style="margin-top:13px"><div class="frequency-sweep"></div><div class="frequency-readout" data-live="spirit-frequency">${spiritFrequency || '---.---'}</div><div class="frequency-unit">MHz · SIMULATED SCAN</div>${frequencyWave()}</div><div class="stage-toolbar"><div class="toolbar-group"><button class="button primary" data-action="toggle-spirit">${spirit ? 'Scan stoppen' : 'Frequenzsuche starten'}</button><button class="button" data-action="spirit-mark">Signal markieren</button></div><span class="audio-status" data-live="spirit-status">${spirit ? '● SIGNAL SWEEP ACTIVE' : 'STANDBY'}</span></div><div class="control-row"><label>Durchlaufgeschwindigkeit</label><span class="select-like">${spirit ? 'SCHNELL' : 'BEREIT'} · 0.12 s / STEP</span></div><div class="control-row"><label>Wortanzeige</label><span class="select-like" style="color:var(--amber)">NICHT VERFÜGBAR · MANUELL ABHÖREN</span></div></section></div>
     <aside class="tool-side"><section class="card side-card"><div class="side-card-head"><h3>SIGNAL CHAIN</h3><span>GENERATED</span></div><div class="sensor-mini"><span>Source</span><span>WEB AUDIO OSCILLATOR</span></div><div class="sensor-mini"><span>Radio receiver</span><span class="sensor-unavailable">NOT CONNECTED</span></div><div class="sensor-mini"><span>Frequency range</span><span>0.1–1.2 MHz*</span></div><p class="data-disclaimer">*Der angezeigte Sweep dient der Atmosphäre. Er ist kein Radioempfang oder Messwert.</p></section><section class="card side-card"><div class="side-card-head"><h3>REVIEW TIP</h3><span>EVP</span></div><p class="data-disclaimer">Nutze den EVP Recorder, um echte Umgebungsgeräusche aufzunehmen und anschließend selbst zu prüfen.</p><button class="button small-button" data-page="evp" style="width:100%;margin-top:10px">EVP Recorder öffnen →</button></section></aside></div>`;
 }
 
 function renderAlice() {
   const channels = [['A','LOW / 110 Hz'],['B','MID / 432 Hz'],['C','HIGH / 880 Hz'],['D','SWEEP / 1440 Hz']];
-  return `${pageHead('DEVICE 05 / SIGNAL LAB','Alice Box','Interaktives Audiogerät mit auswählbaren Kanälen, regelbarer Frequenz und optionaler Mikrofonaufnahme.',`OUTPUT <strong>GENERATED TONE</strong>`)}
+  return `${pageHead('DEVICE 06 / SIGNAL LAB','Alice Box','Interaktives Audiogerät mit auswählbaren Kanälen, regelbarer Frequenz und optionaler Mikrofonaufnahme.',`OUTPUT <strong>GENERATED TONE</strong>`)}
     <div class="tool-layout"><div class="tool-main"><section class="card audio-console"><div class="eyebrow">CHANNEL MATRIX / AUDIO OUTPUT</div><div class="frequency-screen ${aliceTone ? 'running' : ''}" style="margin-top:13px;min-height:145px"><div class="frequency-sweep"></div><div class="frequency-readout" data-live="alice-frequency">${aliceFrequency} Hz</div><div class="frequency-unit" data-live="alice-channel">CHANNEL B · MID</div>${frequencyWave()}</div><div class="section-heading" style="margin-top:17px"><h2 style="font-size:11px">Audiokanäle</h2><span class="eyebrow">SELECT BAND</span></div><div class="channel-grid">${channels.map(([id, label]) => `<button class="channel-button ${aliceFrequency === Number(label.match(/[0-9]+/)?.[0]) ? 'active' : ''}" data-channel="${id}" data-frequency="${Number(label.match(/[0-9]+/)?.[0])}">${id} · ${label.split(' / ')[0]}</button>`).join('')}</div><div class="control-row"><label for="alice-frequency-slider">Frequenz manuell</label><input id="alice-frequency-slider" class="range-control" type="range" min="80" max="1800" step="1" value="${aliceFrequency}"><span class="select-like"><span data-live="alice-frequency">${aliceFrequency} Hz</span></span></div><div class="stage-toolbar"><div class="toolbar-group"><button class="button primary" data-action="toggle-alice">${aliceTone ? 'Ton stoppen' : 'Kanal abspielen'}</button><button class="button" data-page="evp">Mikrofonaufnahme im EVP Recorder →</button></div><span class="audio-status">TONE OUTPUT · SIMULATED</span></div></section></div>
     <aside class="tool-side"><section class="card side-card"><div class="side-card-head"><h3>INTERACTIVE CONTROLS</h3><span>LOCAL AUDIO</span></div><div class="sensor-mini"><span>Output</span><span>WEB AUDIO API</span></div><div class="sensor-mini"><span>Input</span><span>MIC PERMISSION REQUIRED</span></div><div class="sensor-mini"><span>Voice capture</span><span>EVP RECORDER</span></div><p class="data-disclaimer">Die Kanäle erzeugen reine Töne. Die App behauptet keine Kommunikation mit Entitäten.</p><button class="button small-button" data-page="evp" style="width:100%;margin-top:10px">Audio aufnehmen →</button></section></aside></div>`;
 }
 
 function spectrumBars(count = 40) { return Array.from({ length: count }, () => '<i></i>').join(''); }
 function renderSound() {
-  return `${pageHead('DEVICE 06 / ACOUSTIC MONITOR','Sound Detector','Live-Mikrofonpegel und grobe Frequenzbänder. Auffällige Pegelspitzen können automatisch protokolliert werden.','INPUT <strong data-live="mic-status">INAKTIV</strong>')}
-    <div class="tool-layout"><div class="tool-main"><section class="card audio-console"><div class="audio-top"><div><div class="eyebrow">REAL-TIME AUDIO ANALYSIS</div><h2 style="margin-top:8px">Umgebungsgeräusche</h2></div><div class="large-db" style="font-size:28px"><span data-live="db-number">—</span><span>dB</span></div></div><div class="db-track"><i data-live-pos="db"></i></div><div class="stage-toolbar" style="margin-top:16px"><div class="toolbar-group"><button class="button primary" data-action="toggle-monitor">${soundMonitoring ? 'Überwachung stoppen' : 'Mikrofon überwachen'}</button><button class="button" data-action="log-anomaly">Messwert protokollieren</button></div><span class="audio-status" data-live="sound-status">${soundMonitoring ? '● MONITORING' : 'STANDBY'}</span></div><p class="data-disclaimer">Die Messung nutzt den Mikrofoneingang und ist eine relative Browser-Schätzung, keine kalibrierte Dezibelmessung.</p></section>
+  return `${pageHead('DEVICE 07 / ACOUSTIC MONITOR','Sound Detector','Echter Mikrofonpegel in dBFS und grobe Frequenzbereiche. Auffällige Pegelspitzen können automatisch protokolliert werden.','INPUT <strong data-live="mic-status">INAKTIV</strong>')}
+    <div class="tool-layout"><div class="tool-main"><section class="card audio-console"><div class="audio-top"><div><div class="eyebrow">REAL-TIME AUDIO ANALYSIS</div><h2 style="margin-top:8px">Umgebungsgeräusche</h2></div><div class="large-db" style="font-size:28px"><span data-live="db-number">—</span><span>dBFS</span></div></div><div class="db-track"><i data-live-pos="db"></i></div><div class="stage-toolbar" style="margin-top:16px"><div class="toolbar-group"><button class="button primary" data-action="toggle-monitor">${soundMonitoring ? 'Überwachung stoppen' : 'Mikrofon überwachen'}</button><button class="button" data-action="log-anomaly">Messwert protokollieren</button></div><span class="audio-status" data-live="sound-status">${soundMonitoring ? '● MONITORING' : 'STANDBY'}</span></div><p class="data-disclaimer">Das ist ein echter relativer digitaler Mikrofonpegel (dBFS). Er ist nicht mit Schalldruckpegel in dB SPL gleichzusetzen; dafür wäre eine Kalibrierung pro iPhone nötig.</p></section>
       <div class="section-heading"><h2>Frequenzbereiche</h2><span class="eyebrow">AUDIO INPUT · LIVE</span></div><div class="detector-grid"><section class="spectrum-card"><div class="spectrum-head"><span>LOW · 20–250 Hz</span><span data-band-value="low">—</span></div><div class="spectrum-bars" data-band="low">${spectrumBars()}</div><div class="spectrum-labels"><span>LOW ENERGY</span><span>BASS</span></div></section><section class="spectrum-card"><div class="spectrum-head"><span>MID · 250–2k Hz</span><span data-band-value="mid">—</span></div><div class="spectrum-bars" data-band="mid">${spectrumBars()}</div><div class="spectrum-labels"><span>VOICE RANGE</span><span>MID ENERGY</span></div></section><section class="spectrum-card"><div class="spectrum-head"><span>HIGH · 2k–8k Hz</span><span data-band-value="high">—</span></div><div class="spectrum-bars" data-band="high">${spectrumBars()}</div><div class="spectrum-labels"><span>HIGH ENERGY</span><span>HISS</span></div></section></div></div>
-      <aside class="tool-side"><section class="card side-card"><div class="side-card-head"><h3>PEAK DETECTION</h3><span>THRESHOLD -28 dB</span></div><div class="sensor-mini"><span>Auto logging</span><span>${soundMonitoring ? 'ARMED' : 'STANDBY'}</span></div><div class="sensor-mini"><span>Peak cooldown</span><span>8 SEC</span></div><p class="data-disclaimer">Pegelspitzen sind Geräuschereignisse. Sie sind kein Hinweis auf paranormale Ursachen.</p></section><section class="card side-card"><div class="side-card-head"><h3>RECENT AUDIO EVENTS</h3><span>LOCAL LOG</span></div><div id="live-peaks">${session()?.evidence.filter(item => item.type === 'Geräuschspitze').slice(0,4).map(renderEvidenceRow).join('') || '<div class="empty-state">Noch keine Pegelspitzen.</div>'}</div></section></aside></div>`;
+      <aside class="tool-side"><section class="card side-card"><div class="side-card-head"><h3>PEAK DETECTION</h3><span>THRESHOLD -28 dBFS</span></div><div class="sensor-mini"><span>Auto logging</span><span>${soundMonitoring ? 'ARMED' : 'STANDBY'}</span></div><div class="sensor-mini"><span>Peak cooldown</span><span>8 SEC</span></div><p class="data-disclaimer">Pegelspitzen sind Geräuschereignisse. Sie sind kein Hinweis auf paranormale Ursachen.</p></section><section class="card side-card"><div class="side-card-head"><h3>RECENT AUDIO EVENTS</h3><span>LOCAL LOG</span></div><div id="live-peaks">${session()?.evidence.filter(item => item.type === 'Geräuschspitze').slice(0,4).map(renderEvidenceRow).join('') || '<div class="empty-state">Noch keine Pegelspitzen.</div>'}</div></section></aside></div>`;
 }
 
 function renderHistory() {
@@ -287,7 +325,7 @@ function renderHistoryDetail() {
 }
 
 function renderSettings() {
-  return `${pageHead('SYSTEM / PREFERENCES','Einstellungen','Steuere Soundeffekte und atmosphärischen Hintergrundton. Änderungen werden lokal gespeichert.')}<div class="settings-grid"><section class="card setting-row"><div><div class="setting-title">Atmosphäre im Scanner</div><div class="setting-desc">Leiser, eigens für das Field Terminal generierter Ambient-Sound beim Betreten von Scanner und Tracking.</div></div><button class="toggle ${state.settings.ambience ? 'on' : ''}" data-setting="ambience" aria-label="Atmosphäre umschalten"></button></section><section class="card setting-row"><div><div class="setting-title">Audioeffekte</div><div class="setting-desc">Kurze dezente Töne bei Aktionen und manuell gespeicherten Auffälligkeiten.</div></div><button class="toggle ${state.settings.effects ? 'on' : ''}" data-setting="effects" aria-label="Audioeffekte umschalten"></button></section><section class="card setting-row"><div><div class="setting-title">Lokale Daten</div><div class="setting-desc">Ermittlungsmetadaten, Clips und Snapshots bleiben auf diesem Gerät im Browser gespeichert.</div></div><button class="button small-button" data-action="export-log">JSON exportieren</button></section></div><p class="footer-note">Die App benötigt HTTPS (oder localhost), damit iPhone-Browser Kamera, Mikrofon und Bewegungssensor freigeben können. EMF-Messung und Temperaturanzeige sind auf dem iPhone nicht verfügbar.</p>`;
+  return `${pageHead('SYSTEM / PREFERENCES','Einstellungen','Steuere Soundeffekte und atmosphärischen Hintergrundton. Änderungen werden lokal gespeichert.')}<div class="settings-grid"><section class="card setting-row"><div><div class="setting-title">Atmosphäre im Scanner</div><div class="setting-desc">Leiser, eigens für das Field Terminal generierter Ambient-Sound beim Betreten von Scanner und Tracking.</div></div><button class="toggle ${state.settings.ambience ? 'on' : ''}" data-setting="ambience" aria-label="Atmosphäre umschalten"></button></section><section class="card setting-row"><div><div class="setting-title">Audioeffekte</div><div class="setting-desc">Kurze dezente Töne bei Aktionen und manuell gespeicherten Auffälligkeiten.</div></div><button class="toggle ${state.settings.effects ? 'on' : ''}" data-setting="effects" aria-label="Audioeffekte umschalten"></button></section><section class="card setting-row"><div><div class="setting-title">Lokale Daten</div><div class="setting-desc">Ermittlungsmetadaten, Clips und Snapshots bleiben auf diesem Gerät im Browser gespeichert.</div></div><button class="button small-button" data-action="export-log">JSON exportieren</button></section></div><p class="footer-note">Die App benötigt HTTPS (oder localhost), damit Kamera, Mikrofon und Bewegungssensor funktionieren. Raumtemperatur und echte Wärmebilder brauchen externe Hardware; ein extern gemessener Temperaturwert lässt sich manuell eintragen. EMF bleibt simuliert.</p>`;
 }
 
 function formatDuration(seconds = 0) {
@@ -309,20 +347,231 @@ function attachCamera() {
 }
 
 async function startCamera() {
+  if (cameraStream?.active) return true;
   if (!navigator.mediaDevices?.getUserMedia) return showToast('Kamerazugriff braucht einen sicheren HTTPS-Link und einen kompatiblen Browser.');
   try {
     cameraStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
     render();
-    showToast('Kameravorschau verbunden. Das Bild wird nicht automatisch analysiert.');
+    updateRandomGhost();
+    showToast(state.page === 'faces' ? 'Kamera verbunden. Face Detector wird geladen.' : 'Kameravorschau verbunden. Erscheinungen sind zufällige Simulationen.');
+    return true;
   } catch (error) {
     showToast(error.name === 'NotAllowedError' ? 'Kamerazugriff wurde nicht freigegeben.' : 'Kamera konnte nicht gestartet werden. Prüfe Gerätezugriff und HTTPS.');
+    return false;
   }
 }
 
 function stopCamera() {
   cameraStream?.getTracks().forEach(track => track.stop());
   cameraStream = null;
+  faceScanActive = false;
+  if (faceLoopHandle) cancelAnimationFrame(faceLoopHandle);
+  faceLoopHandle = null;
+  faceDetections = [];
   render();
+}
+
+async function loadFaceDetector() {
+  if (faceDetector) return faceDetector;
+  if (!faceDetectorPromise) faceDetectorPromise = (async () => {
+    const sdkUrl = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/vision_bundle.mjs';
+    const modelUrl = 'https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite';
+    const { FilesetResolver, FaceDetector } = await import(sdkUrl);
+    const vision = await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm');
+    faceDetector = await FaceDetector.createFromOptions(vision, {
+      baseOptions: { modelAssetPath: modelUrl, delegate: 'CPU' },
+      runningMode: 'VIDEO',
+      minDetectionConfidence: .58
+    });
+    return faceDetector;
+  })().catch(error => { faceDetectorPromise = null; throw error; });
+  return faceDetectorPromise;
+}
+
+async function startFaceScan() {
+  if (!document.querySelector('#face-consent')?.checked) return showToast('Bitte bestätige zuerst die Zustimmung der gefilmten Person(en).');
+  faceConsentGranted = true;
+  if (!await startCamera()) return;
+  document.querySelectorAll('[data-live="face-status"]').forEach(node => node.textContent = 'MODELL WIRD GELADEN');
+  try {
+    await loadFaceDetector();
+    if (state.page !== 'faces' || !cameraStream?.active || !faceConsentGranted || !document.querySelector('#face-consent')?.checked) {
+      cameraStream?.getTracks().forEach(track => track.stop());
+      cameraStream = null;
+      render();
+      return;
+    }
+    faceScanActive = true;
+    faceDetections = [];
+    render();
+    faceScanLoop();
+    showToast('Face Scan läuft lokal. Tippe bei Erkennung auf „Als Monster merken“.');
+  } catch (error) {
+    faceScanActive = false;
+    cameraStream?.getTracks().forEach(track => track.stop());
+    cameraStream = null;
+    render();
+    showToast('Face-Scan-Modell konnte nicht geladen werden. Prüfe deine Internetverbindung.');
+  }
+}
+
+function stopFaceScan() {
+  faceScanActive = false;
+  if (faceLoopHandle) cancelAnimationFrame(faceLoopHandle);
+  faceLoopHandle = null;
+  faceDetections = [];
+  cameraStream?.getTracks().forEach(track => track.stop());
+  cameraStream = null;
+  render();
+}
+
+function faceScanLoop() {
+  if (!faceScanActive || state.page !== 'faces' || !cameraStream?.active) return;
+  const video = document.querySelector('#camera-feed');
+  const now = performance.now();
+  if (video?.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && now - faceLastFrameAt > 220) {
+    faceLastFrameAt = now;
+    try {
+      faceDetections = faceDetector.detectForVideo(video, now).detections || [];
+      drawFaceOverlay(video, faceDetections);
+      updateFaceReadouts();
+    } catch { /* Wait for the next decoded frame. */ }
+  }
+  faceLoopHandle = requestAnimationFrame(faceScanLoop);
+}
+
+function drawFaceOverlay(video, detections) {
+  const canvas = document.querySelector('#vision-overlay');
+  const stage = document.querySelector('#camera-stage');
+  if (!canvas || !stage || !video.videoWidth || !video.videoHeight) return;
+  const box = stage.getBoundingClientRect();
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const width = Math.max(1, Math.round(box.width * dpr));
+  const height = Math.max(1, Math.round(box.height * dpr));
+  if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
+  const context = canvas.getContext('2d');
+  context.clearRect(0, 0, width, height);
+  const scale = Math.max(box.width / video.videoWidth, box.height / video.videoHeight);
+  const offsetX = (box.width - video.videoWidth * scale) / 2;
+  const offsetY = (box.height - video.videoHeight * scale) / 2;
+  context.save();
+  context.scale(dpr, dpr);
+  for (const detection of detections) {
+    const face = detection.boundingBox;
+    if (!face) continue;
+    const x = face.originX * scale + offsetX;
+    const y = face.originY * scale + offsetY;
+    const w = face.width * scale;
+    const h = face.height * scale;
+    const glow = context.createRadialGradient(x + w / 2, y + h / 2, Math.max(2, Math.min(w, h) * .15), x + w / 2, y + h / 2, Math.max(w, h) * .8);
+    glow.addColorStop(0, 'rgba(255,35,38,.44)');
+    glow.addColorStop(.55, 'rgba(255,65,35,.24)');
+    glow.addColorStop(1, 'rgba(255,100,35,0)');
+    context.fillStyle = glow;
+    context.fillRect(x - w * .35, y - h * .3, w * 1.7, h * 1.6);
+    context.strokeStyle = '#ff5147';
+    context.lineWidth = 2;
+    context.strokeRect(x, y, w, h);
+    context.fillStyle = 'rgba(27,4,5,.82)';
+    context.fillRect(x, Math.max(30, y - 22), Math.min(w + 68, 190), 18);
+    context.fillStyle = '#ff8276';
+    context.font = '10px ui-monospace, monospace';
+    context.fillText('PERSON · WÄRME LOOK', x + 5, Math.max(43, y - 9));
+  }
+  context.restore();
+}
+
+function updateFaceReadouts() {
+  const count = faceDetections.length;
+  document.querySelectorAll('[data-live="face-count"]').forEach(node => node.textContent = String(count));
+  document.querySelectorAll('[data-live="face-status"]').forEach(node => node.textContent = count ? 'MERKMAL ENTDECKT · LIVE' : 'ANALYSE LÄUFT · KEIN GESICHT');
+  document.querySelectorAll('[data-live="face-result"]').forEach(node => node.textContent = count ? 'MERKMAL ENTDECKT' : 'WARTE AUF GESICHT');
+  document.querySelectorAll('[data-live="face-state"]').forEach(node => node.textContent = faceScanActive ? 'LIVE' : 'STANDBY');
+  const saveButton = document.querySelector('[data-action="save-face-monster"]');
+  if (saveButton) saveButton.disabled = !count || !faceScanActive;
+}
+
+async function saveDetectedFaceAsMonster() {
+  if (!faceConsentGranted || !faceScanActive || !faceDetections.length) return showToast('Richte die Kamera auf ein Gesicht und warte auf „Merkmal entdeckt“.');
+  const video = document.querySelector('#camera-feed');
+  const face = faceDetections[0]?.boundingBox;
+  if (!video?.videoWidth || !face) return showToast('Gesichtsausschnitt ist noch nicht verfügbar.');
+  const padX = face.width * .42;
+  const padY = face.height * .48;
+  const sx = Math.max(0, face.originX - padX);
+  const sy = Math.max(0, face.originY - padY);
+  const sw = Math.min(video.videoWidth - sx, face.width + padX * 2);
+  const sh = Math.min(video.videoHeight - sy, face.height + padY * 2);
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(sw));
+  canvas.height = Math.max(1, Math.round(sh));
+  canvas.getContext('2d').drawImage(video, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+  canvas.toBlob(async blob => {
+    if (!blob) return showToast('Gesichtsausschnitt konnte nicht gespeichert werden.');
+    try {
+      const assetId = await saveAsset(blob);
+      const faceRecord = { id: nowId(), assetId, name: `Monster ${String((state.savedFaces?.length || 0) + 1).padStart(2, '0')}`, createdAt: new Date().toISOString() };
+      state.savedFaces ||= [];
+      state.savedFaces.unshift(faceRecord);
+      persist();
+      addEvidence('Gesichtsscan', `${faceRecord.name} · als Monster markiert`, 'Erkanntes Gesicht manuell als Monster gespeichert · Ausschnitt bleibt lokal · keine automatische Identifizierung', assetId, { targetId: faceRecord.id });
+      render();
+      showToast('Gesichtsausschnitt als Monster lokal gespeichert. Keine Wiedererkennung.');
+    } catch { showToast('Gesichtsausschnitt konnte lokal nicht gespeichert werden.'); }
+  }, 'image/jpeg', .88);
+}
+
+async function forgetFace(id) {
+  const item = (state.savedFaces || []).find(face => face.id === id);
+  if (!item) return;
+  try {
+    await deleteAsset(item.assetId);
+    state.savedFaces = state.savedFaces.filter(face => face.id !== id);
+    persist();
+    render();
+    showToast('Gespeichertes Gesichtsbild von diesem Gerät entfernt.');
+  } catch { showToast('Gesichtsbild konnte nicht aus dem lokalen Speicher entfernt werden.'); }
+}
+
+function updateRandomGhost() {
+  const entity = document.querySelector('[data-random-entity]');
+  if (!entity) return;
+  const now = Date.now();
+  if (!cameraStream?.active || !['scanner', 'tracking'].includes(state.page)) { entity.hidden = true; return; }
+  if (randomGhostHideAt && now >= randomGhostHideAt) {
+    entity.hidden = true;
+    randomGhostHideAt = 0;
+    randomGhostSpawnAt = now + 1900 + Math.random() * 5100;
+  }
+  if (!randomGhostHideAt && now >= randomGhostSpawnAt) {
+    entity.style.left = `${19 + Math.random() * 61}%`;
+    entity.style.top = `${22 + Math.random() * 47}%`;
+    entity.hidden = false;
+    randomGhostHideAt = now + 1400 + Math.random() * 1900;
+  }
+}
+
+function saveRandomEntity() {
+  if (!cameraStream?.active || !randomGhostHideAt || Date.now() >= randomGhostHideAt) return showToast('Warte auf die nächste zufällige Erscheinung im Kamerabild.');
+  const entity = document.querySelector('[data-random-entity]');
+  const place = entity ? `${Math.round(parseFloat(entity.style.left))}% / ${Math.round(parseFloat(entity.style.top))}% im Bild` : 'Position im Kamerabild';
+  addEvidence('Auffälligkeit', 'Simuliertes Ziel als Monster markiert', `${place} · zufälliger Kameraeffekt · kein echter Geisternachweis`);
+  entity.hidden = true;
+  randomGhostHideAt = 0;
+  randomGhostSpawnAt = Date.now() + 2600 + Math.random() * 5800;
+  showToast('Simuliertes Monster als Fund protokolliert.');
+}
+
+function logTemperature() {
+  const input = document.querySelector('#temperature-input');
+  const value = Number(input?.value);
+  if (!input || input.value.trim() === '' || !Number.isFinite(value) || value < -50 || value > 100) return showToast('Gib einen Wert zwischen −50 und 100 °C ein.');
+  state.temperatureC = Math.round(value * 10) / 10;
+  persist();
+  addEvidence('Temperaturmessung', `Temperatur ${state.temperatureC.toFixed(1)} °C`, 'Manuell von einem externen Thermometer eingetragen · nicht vom iPhone gemessen');
+  document.querySelectorAll('[data-live="temp"]').forEach(node => node.textContent = state.temperatureC.toFixed(1));
+  input.value = '';
+  showToast('Extern gemessene Temperatur lokal gespeichert.');
 }
 
 async function captureSnapshot() {
@@ -378,12 +627,14 @@ function releaseMicrophone() {
 
 function measureAudio() {
   if (!analyser) return null;
+  const floatData = new Float32Array(analyser.fftSize);
   const timeData = new Uint8Array(analyser.fftSize);
+  analyser.getFloatTimeDomainData(floatData);
   analyser.getByteTimeDomainData(timeData);
   let sum = 0;
-  for (const byte of timeData) { const sample = (byte - 128) / 128; sum += sample * sample; }
-  const rms = Math.sqrt(sum / timeData.length);
-  const db = rms > 0.00001 ? Math.max(-70, Math.min(0, 20 * Math.log10(rms))) : -70;
+  for (const sample of floatData) sum += sample * sample;
+  const rms = Math.sqrt(sum / floatData.length);
+  const db = rms > 0.00000003 ? Math.max(-90, Math.min(0, 20 * Math.log10(rms))) : -90;
   const frequencyData = new Uint8Array(analyser.frequencyBinCount);
   analyser.getByteFrequencyData(frequencyData);
   const nyquist = (audioContext?.sampleRate || 44100) / 2;
@@ -404,7 +655,7 @@ function audioLoop() {
   if (state.page === 'sound') updateSpectrum(measurement);
   if (soundMonitoring && measurement && measurement.db > -28 && Date.now() - lastPeakLog > 8000) {
     lastPeakLog = Date.now();
-    addEvidence('Geräuschspitze', 'Ungewöhnliche Geräuschspitze', `Mikrofonpeak bei etwa ${Math.round(measurement.db)} dB · Frequenzwerte lokal analysiert`);
+    addEvidence('Geräuschspitze', 'Ungewöhnliche Geräuschspitze', `Mikrofonpeak bei ${measurement.db.toFixed(1)} dBFS · Frequenzwerte lokal analysiert`);
     if (state.page === 'sound') render();
     if (state.settings.effects) playEffect(880, .09);
   }
@@ -413,10 +664,10 @@ function audioLoop() {
 }
 
 function updateAudioReadouts(measurement) {
-  const dbText = measurement ? Math.round(measurement.db) : '—';
+  const dbText = measurement ? measurement.db.toFixed(1) : '—';
   document.querySelectorAll('[data-live="db"], [data-live="db-number"]').forEach(node => { node.textContent = dbText; });
   document.querySelectorAll('[data-live-width="mic-level"]').forEach(node => { node.style.width = `${Math.max(0, (measurement?.level || 0) * 100)}%`; });
-  document.querySelectorAll('[data-live-pos="db"]').forEach(node => { node.style.marginLeft = `${measurement ? Math.max(2, Math.min(98, (measurement.db + 70) / 70 * 100)) : 3}%`; });
+  document.querySelectorAll('[data-live-pos="db"]').forEach(node => { node.style.marginLeft = `${measurement ? Math.max(2, Math.min(98, (measurement.db + 90) / 90 * 100)) : 3}%`; });
   document.querySelectorAll('[data-live="mic-status"]').forEach(node => { node.textContent = microphoneStream?.active ? 'LIVE INPUT' : 'INAKTIV'; });
 }
 
@@ -648,6 +899,9 @@ function updateLiveUI() {
   document.querySelectorAll('[data-live-width="activity"]').forEach(node => node.style.width = `${activityValue}%`);
   document.querySelectorAll('[data-live="camera-status"]').forEach(node => node.textContent = cameraStream ? 'LIVE PREVIEW' : 'WAITING FOR CAMERA');
   document.querySelectorAll('[data-live="motion"]').forEach(node => node.textContent = motionValue == null ? '—' : motionValue.toFixed(2));
+  document.querySelectorAll('[data-live="temp"]').forEach(node => node.textContent = state.temperatureC == null ? '—' : Number(state.temperatureC).toFixed(1));
+  updateRandomGhost();
+  if (state.page === 'faces' && faceScanActive && faceLoopHandle == null) faceScanLoop();
   if (state.page === 'evp' && recorder?.state !== 'recording') drawWaveform();
 }
 
@@ -685,8 +939,16 @@ function navigate(page) {
   const previous = state.page;
   if (previous !== page) {
     if (previous === 'evp' && page !== 'evp' && recorder?.state === 'recording') recorder.stop();
-    if (['scanner','tracking'].includes(previous) && !['scanner','tracking'].includes(page)) {
+    if (['scanner','tracking','faces'].includes(previous) && !['scanner','tracking','faces'].includes(page)) {
       cameraStream?.getTracks().forEach(track => track.stop()); cameraStream = null;
+    }
+    if (previous === 'faces' && page !== 'faces') {
+      cameraStream?.getTracks().forEach(track => track.stop()); cameraStream = null;
+      faceScanActive = false;
+      faceDetections = [];
+      if (faceLoopHandle) cancelAnimationFrame(faceLoopHandle);
+      faceLoopHandle = null;
+      faceConsentGranted = false;
     }
     if (previous === 'sound' && page !== 'sound' && soundMonitoring) { soundMonitoring = false; if (recorder?.state !== 'recording') releaseMicrophone(); }
     if (previous === 'spirit' && page !== 'spirit' && spirit) { clearInterval(spiritTimer); spiritTimer = null; try { spirit.oscillator.stop(); spirit.noise.stop(); } catch {} spirit = null; }
@@ -697,6 +959,7 @@ function navigate(page) {
   render();
   syncAmbient();
   if (['scanner','tracking'].includes(page) && state.settings.ambience) playEffect(130, .32);
+  randomGhostSpawnAt = Date.now() + 1200 + Math.random() * 2300;
 }
 
 async function playAsset(assetId, download = false, filename = 'ghost-activity-evidence') {
@@ -746,6 +1009,8 @@ root.addEventListener('click', async event => {
   if (downloadButton) { await playAsset(downloadButton.dataset.downloadAsset, true, downloadButton.dataset.downloadName); return; }
   const viewButton = event.target.closest('[data-view-asset]');
   if (viewButton) { await playAsset(viewButton.dataset.viewAsset); return; }
+  const forgetButton = event.target.closest('[data-delete-face]');
+  if (forgetButton) { await forgetFace(forgetButton.dataset.deleteFace); return; }
   const channelButton = event.target.closest('[data-channel]');
   if (channelButton) {
     setAliceFrequency(channelButton.dataset.frequency);
@@ -764,6 +1029,10 @@ root.addEventListener('click', async event => {
       break;
     }
     case 'toggle-camera': cameraStream ? stopCamera() : await startCamera(); break;
+    case 'toggle-face-scan': faceScanActive ? stopFaceScan() : await startFaceScan(); break;
+    case 'save-face-monster': await saveDetectedFaceAsMonster(); break;
+    case 'save-random-entity': saveRandomEntity(); break;
+    case 'log-temperature': logTemperature(); break;
     case 'capture': await captureSnapshot(); break;
     case 'log-anomaly': logAnomaly(); break;
     case 'toggle-ambience': toggleSetting('ambience'); break;
@@ -784,6 +1053,10 @@ root.addEventListener('click', async event => {
 
 root.addEventListener('input', event => {
   if (event.target.id === 'alice-frequency-slider') setAliceFrequency(event.target.value);
+  if (event.target.id === 'face-consent') {
+    faceConsentGranted = event.target.checked;
+    if (!faceConsentGranted && faceScanActive) stopFaceScan();
+  }
 });
 
 window.addEventListener('beforeinstallprompt', event => {
