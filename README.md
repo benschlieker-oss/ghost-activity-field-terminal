@@ -19,7 +19,8 @@ Danach `http://localhost:8000` aufrufen. Kamera, Mikrofon und iPhone-Bewegungsse
 - Face Scan mit lokaler Gesichtsdetektion, rotem Wärme-Look und freiwilligem Speichern eines ausgewählten Gesichtsausschnitts als Monsterziel.
 - EVP Recorder mit echter Mikrofonaufnahme, Live-Wellenform, Wiedergabe und lokal gespeicherten Clips.
 - Spirit Box mit erzeugtem Web-Audio-Frequenzrauschen; sie empfängt keine Radiosender.
-- Alice Box mit anwählbaren und regelbaren, erzeugten Audiotönen.
+- REM Pod mit Fragefeld, ansteigenden grün-gelb-blau-violett-roten LED-Stufen und einem kurzen Atmosphärenhinweis beim roten Maximum; komplette Reaktion ist ausdrücklich simuliert.
+- Alice Box mit deutscher Zufallswortliste, Fragefeld, Sprachausgabe auf Knopfdruck und lokalem Need-to-Know-Wortverlauf. Die Wortliste und Auswahlroutine sind eigens für diese Demo erstellt; es gibt keine echte Funk- oder Geistererkennung.
 - Sound Detector mit echtem relativen Mikrofonpegel in dBFS und grob berechneten Low-, Mid- und High-Frequenzbereichen.
 - Manuelle Erfassung eines extern gemessenen Temperaturwerts.
 - Ermittlungslog mit Zeitstempeln, Medienbelegen, fortsetzbaren Akten und JSON-Metadatenexport.
@@ -30,6 +31,8 @@ Danach `http://localhost:8000` aufrufen. Kamera, Mikrofon und iPhone-Bewegungsse
 Kamerabilder, Audio und Untersuchungsmetadaten bleiben lokal in diesem Browser. Sie werden nicht an einen Server übertragen. Gelöschte Browserdaten können auch diese Belege entfernen.
 
 Kameravorschau, Mikrofonpegel, Audiofrequenzbereiche und Bewegung stammen bei erteilter Berechtigung vom Gerät. Die Dezibelanzeige ist dBFS (digitaler Mikrofonpegel), keine kalibrierte Messung des Schalldrucks in dB SPL. Der Aktivitätsindex, zufällige Erscheinungen und EMF-Werte sind Simulationen.
+
+REM-Pod-Lichtpassagen und Alice-Box-Wortantworten sind zufällige Spielausgaben. Die App kopiert keine proprietäre Alice-Wortliste oder Auswahlroutine. Need to Know zeigt die letzten lokal gespeicherten Fragen, Wortantworten und REM-Pod-Passagen.
 
 Face Scan fragt vor dem Start nach Zustimmung. Der MediaPipe-Face-Detector verarbeitet Frames auf dem Gerät; Gesichtsbilder werden nur auf Knopfdruck in der lokalen Browser-Datenbank gespeichert. Die App erstellt keine biometrischen Vorlagen und erkennt Personen nicht wieder. Die MediaPipe-Bibliothek und das Modell liegen im öffentlichen App-Repository. Laut MediaPipe Privacy Notice sendet die Bibliothek Nutzungs-/Leistungsmetriken an Google, nicht jedoch die Bildframes. MediaPipe wird unter Apache License 2.0 mitgeliefert; Lizenz und NOTICE liegen unter `assets/mediapipe/`.
 

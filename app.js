@@ -5,13 +5,14 @@ const DB_STORE = 'assets';
 const navItems = [
   { id: 'home', label: 'Leitstand', icon: '⌂', group: 'FIELD TERMINAL' },
   { id: 'scanner', label: 'Ghost Scanner', icon: '◎' },
+  { id: 'rempod', label: 'REM Pod', icon: '◉' },
   { id: 'tracking', label: 'Spider Vision', icon: '⌖' },
   { id: 'faces', label: 'Face Scan', icon: '◉' },
   { id: 'evp', label: 'EVP Recorder', icon: '◖' },
   { id: 'spirit', label: 'Spirit Box', icon: '〰' },
   { id: 'alice', label: 'Alice Box', icon: '⌁' },
   { id: 'sound', label: 'Sound Detector', icon: '≋' },
-  { id: 'history', label: 'Ermittlungslog', icon: '▤', group: 'ARCHIV' },
+  { id: 'history', label: 'Need to Know', icon: '▤', group: 'ARCHIV' },
   { id: 'settings', label: 'Einstellungen', icon: '⚙' }
 ];
 
@@ -22,6 +23,8 @@ const defaultState = {
   investigations: [],
   recordings: [],
   savedFaces: [],
+  aliceWordLog: [],
+  remPodLog: [],
   temperatureC: null,
   settings: { ambience: true, effects: true }
 };
@@ -57,9 +60,17 @@ let audioFrame = null;
 let spirit = null;
 let spiritTimer = null;
 let spiritFrequency = 0;
-let aliceTone = null;
-let aliceFrequency = 432;
+let aliceQuestion = '';
+let aliceScanning = false;
+let aliceAnswerTimer = null;
 let ambientAudio = null;
+let remPodQuestion = '';
+let remPodLevel = 0;
+let remPodStatus = 'BEREIT · FRAGE STELLEN';
+let remPodInterval = null;
+let remPodTimer = null;
+let remPodCue = null;
+let remPodCueTimer = null;
 let toastTimer = null;
 let activityValue = 24;
 let emfValue = 0.16;
@@ -84,6 +95,8 @@ function persist() {
     investigations: state.investigations,
     recordings: state.recordings,
     savedFaces: state.savedFaces,
+    aliceWordLog: state.aliceWordLog || [],
+    remPodLog: state.remPodLog || [],
     temperatureC: state.temperatureC,
     settings: state.settings
   }));
@@ -171,13 +184,13 @@ function render() {
     return makeNavButton(item);
   }).join('');
   const current = session();
-  const pageTitles = { home: 'Field Terminal', scanner: 'Ghost Scanner', tracking: 'Spider Vision', faces: 'Face Scan', evp: 'EVP Recorder', spirit: 'Spirit Box', alice: 'Alice Box', sound: 'Sound Detector', history: 'Ermittlungslog', 'history-detail': 'Ermittlungsdetails', settings: 'Systemeinstellungen' };
+  const pageTitles = { home: 'Field Terminal', scanner: 'Ghost Scanner', rempod: 'REM Pod', tracking: 'Spider Vision', faces: 'Face Scan', evp: 'EVP Recorder', spirit: 'Spirit Box', alice: 'Alice Box', sound: 'Sound Detector', history: 'Need to Know', 'history-detail': 'Ermittlungsdetails', settings: 'Systemeinstellungen' };
   const mobileItems = ['home', 'scanner', 'faces', 'sound', 'history'].map(id => makeNavButton(navItems.find(item => item.id === id), true)).join('');
   root.innerHTML = `<div class="shell">
     <aside class="sidebar">
       <div class="brand">${iconMark()}<div><div class="brand-name">GHOST ACTIVITY</div><div class="brand-sub">FIELD ANALYSIS SYSTEM</div></div></div>
       <div class="nav-section">FIELD TERMINAL</div>
-      <div class="nav-list">${navItems.filter(item => ['home','scanner','tracking','faces','evp','spirit','alice','sound'].includes(item.id)).map(makeNavButton).join('')}</div>
+      <div class="nav-list">${navItems.filter(item => ['home','scanner','rempod','tracking','faces','evp','spirit','alice','sound'].includes(item.id)).map(makeNavButton).join('')}</div>
       <div class="nav-spacer"></div><div class="nav-section">ARCHIVE</div>
       <div class="nav-list">${navItems.filter(item => ['history','settings'].includes(item.id)).map(makeNavButton).join('')}</div>
       <div class="sidebar-bottom"><div class="session-card"><div class="eyebrow">AKTIVE ERMITTLUNG</div><strong><i class="session-indicator"></i>${escapeHTML(current?.name || 'Keine Ermittlung aktiv')}</strong><div class="session-date">${current ? dateLabel(current.startedAt) : 'Bereit für einen neuen Einsatz'}</div></div></div>
@@ -195,6 +208,7 @@ function render() {
 function renderPage() {
   switch (state.page) {
     case 'scanner': return renderScanner();
+    case 'rempod': return renderRemPod();
     case 'tracking': return renderTracking();
     case 'faces': return renderFaceScan();
     case 'evp': return renderEVP();
@@ -221,7 +235,8 @@ function renderHome() {
     ['tracking','⌖','SPIDER VISION','Auffälligkeiten im Kamerabild markieren','TRACKING'],
     ['faces','◉','FACE SCAN','Gesichter lokal finden und als Monster merken','LOKALE ANALYSE'],
     ['spirit','〰','SPIRIT BOX','Simulierte Frequenzsuche','RADIO SWEEP'],
-    ['alice','⌁','ALICE BOX','Audiokanäle & Frequenzsteuerung','SIGNAL LAB'],
+    ['rempod','◉','REM POD','Frage stellen · simulierte LED-Passage','LIGHT TRACKER'],
+    ['alice','⌁','ALICE BOX','Fragen stellen · wechselnde Wortantworten','WORD BANK'],
     ['evp','◖','EVP RECORDER','Audio aufnehmen und wieder anhören',`${recordingCount} CLIPS`],
     ['sound','≋','SOUND DETECTOR','Mikrofonpegel & Frequenzbereiche','LIVE LISTEN']
   ];
@@ -230,15 +245,15 @@ function renderHome() {
       <section class="card hero-panel"><div class="hero-orbit"><i class="cross"></i><i class="orbit-dot"></i><i class="orbit-core"></i></div><div class="hero-copy"><div class="hero-kicker">◈ FIELD KIT / UNIT 07</div><h2 class="hero-title">Unbekanntes sichtbar machen.</h2><p class="hero-desc">Starte eine Untersuchung, prüfe Live-Kamera und Mikrofon und sichere manuell markierte Ziele in deiner lokalen Akte.</p><div class="hero-actions"><button class="button primary" data-action="start-investigation">Neue Ermittlung starten <span>↗</span></button><button class="button" data-page="scanner">Scanner öffnen</button></div></div></section>
       <section class="card status-panel"><div class="status-head"><h3>GERÄTESTATUS</h3><span class="status-live">● BEREIT</span></div><div class="status-body"><div class="status-row"><span class="status-label">Kamera</span><span class="status-value" data-live="camera-status">BEREIT</span></div><div class="status-row"><span class="status-label">Mikrofon</span><span class="status-value" data-live="mic-status">INAKTIV</span></div><div class="status-row"><span class="status-label">Aktivitätsindex</span><span class="status-value"><span data-live="activity">24</span><span class="data-type">SIM</span></span></div><div class="status-row"><span class="status-label">Protokollierte Funde</span><span class="status-value">${session()?.evidence.length || 0}</span></div></div></section>
     </div>
-    <div class="section-heading"><h2>Untersuchungsgeräte</h2><span class="eyebrow">07 MODULE · BROWSER SENSORS</span></div>
+    <div class="section-heading"><h2>Untersuchungsgeräte</h2><span class="eyebrow">08 MODULE · LOKALE SIMULATIONEN & GERÄTESENSOREN</span></div>
     <div class="module-grid">${modules.map(([id,icon,title,desc,tag]) => `<button class="card module-card" data-page="${id}"><div class="module-top"><span class="module-icon">${icon}</span><span class="module-tag">${tag}</span></div><h3>${title}</h3><p>${desc}</p></button>`).join('')}</div>
-    <div class="section-heading"><h2>Letzte Protokolleinträge</h2><button class="text-button" data-page="history">Archiv öffnen →</button></div>
+    <div class="section-heading"><h2>Need to Know</h2><button class="text-button" data-page="history">Alle Antworten & Passagen →</button></div>
     <section class="card recent-list">${eventRows}</section>
     <p class="footer-note">Hinweis: Zufällige Geisteranzeigen und EMF-Werte sind Simulationen. Face Scan erkennt sichtbare Gesichter lokal, identifiziert aber keine Person. Der Sound Detector misst echte Mikrofonpegel in dBFS. Die Kamera kann keine Wärme messen.</p>`;
 }
 
 function renderEvidenceRow(event) {
-  const icons = { 'Audioaufnahme': '◖', 'Foto': '▣', 'Auffälligkeit': '⌖', 'Geräuschspitze': '≋', 'Notiz': '✎', 'Gesichtsscan': '◉', 'Temperaturmessung': '°' };
+  const icons = { 'Audioaufnahme': '◖', 'Foto': '▣', 'Auffälligkeit': '⌖', 'Geräuschspitze': '≋', 'Notiz': '✎', 'Gesichtsscan': '◉', 'Temperaturmessung': '°', 'REM-Pod': '◉', 'Alice-Antwort': '⌁' };
   return `<div class="evidence-row"><div class="event-icon">${icons[event.type] || '◈'}</div><div><div class="event-title">${escapeHTML(event.title)}</div><div class="event-sub">${escapeHTML(event.detail)}</div></div><div class="event-time">${clockLabel(new Date(event.at))}</div></div>`;
 }
 
@@ -262,17 +277,34 @@ function renderScanner() {
 }
 
 function renderTracking() {
-  return `${pageHead('DEVICE 02 / SPIDER VISION','Spider Vision','Zufällig gesetzte Zielmarkierungen und Signalwerte sind Simulationen. Speichere eine Erscheinung nur, wenn sie im Livebild auftaucht.',`SIGNAL <strong data-live="signal">${activityValue}% · SIM</strong>`)}
+  return `${pageHead('DEVICE 03 / SPIDER VISION','Spider Vision','Zufällig gesetzte Zielmarkierungen und Signalwerte sind Simulationen. Speichere eine Erscheinung nur, wenn sie im Livebild auftaucht.',`SIGNAL <strong data-live="signal">${activityValue}% · SIM</strong>`)}
     <div class="tool-layout"><div class="tool-main">${cameraStage({ tracking: true })}<div class="stage-toolbar"><div class="toolbar-group"><button class="button primary" data-action="toggle-camera">${cameraStream ? 'Kamera stoppen' : 'Kamera aktivieren'}</button><button class="button" data-action="log-anomaly">Ziel als Fund speichern</button></div><div class="toolbar-group"><button class="button small-button" data-action="capture">⌾ Snapshot</button></div></div>
       <div class="metric-grid"><div class="metric-card"><div class="metric-label">Entity</div><div class="metric-value" style="font-size:13px">UNKNOWN</div><div class="metric-type sim">SIMULIERTE MARKIERUNG</div></div><div class="metric-card"><div class="metric-label">Signalstärke</div><div class="metric-value"><span data-live="signal">${activityValue}</span><em>%</em></div><div class="metric-type sim">SIMULIERTER WERT</div></div><div class="metric-card"><div class="metric-label">Ort</div><div class="metric-value" style="font-size:12px">MANUELL</div><div class="metric-type">KEIN GPS-LABEL ERFUNDEN</div></div><div class="metric-card"><div class="metric-label">Letzter Treffer</div><div class="metric-value" style="font-size:14px">--:--</div><div class="metric-type">NUR NACH MANUELLER ERFASSUNG</div></div></div></div>
       <aside class="tool-side"><section class="card side-card"><div class="side-card-head"><h3>TARGET PROFILE</h3><span>DEMO</span></div><div class="sensor-mini"><span>Classification</span><span>UNKNOWN</span></div><div class="sensor-mini"><span>Activity</span><span class="sim" data-live="activity">${activityValue}% · SIM</span></div><div class="sensor-mini"><span>Location</span><span>NOT SET</span></div><div class="sensor-mini"><span>Confidence</span><span>NOT MEASURED</span></div><p class="data-disclaimer">Das Overlay markiert eine beispielhafte Stelle im Bild. Es wertet keine Entitäten aus.</p></section>
       <section class="card side-card"><div class="side-card-head"><h3>RANDOM EVENT</h3><span>VISUAL EFFECT</span></div><p class="data-disclaimer">Mit laufender Kamera taucht zufällig eine simulierte Erscheinung an einer wechselnden Stelle auf. Tippe auf die Markierung, um sie als Fund zu protokollieren.</p></section><section class="card side-card"><div class="side-card-head"><h3>WÄRMEBILD</h3><span>EXTERNE HARDWARE NÖTIG</span></div><p class="data-disclaimer">Die rote Wärmefarbe in Face Scan markiert erkannte Gesichter als Look. Sie misst keine Wärme. Für echte Wärmebilder braucht es einen kompatiblen Infrarotsensor.</p><button class="button small-button" data-page="faces" style="width:100%;margin-top:10px">Face Scan öffnen →</button></section></aside></div>`;
 }
 
+const remPodLights = [
+  ['GRÜN', 'green'], ['GELB', 'yellow'], ['BLAU', 'blue'], ['VIOLETT', 'violet'], ['ROT', 'red']
+];
+
+function renderRemPod() {
+  const lightMarkup = remPodLights.map(([label, color], index) => `<div class="rempod-light ${color} ${remPodLevel > index ? 'active' : ''}" data-rem-light="${index + 1}" aria-label="${label}"><i></i><span>${label}</span></div>`).join('');
+  const recent = (state.remPodLog || []).slice(0, 5).map(item => `<div class="alice-log-row"><div><strong>REM Pod · ROT</strong><small>FRAGE · ${escapeHTML(item.question)}</small></div><time>${clockLabel(new Date(item.at))}</time></div>`).join('') || '<div class="empty-state">Noch keine Lichtpassagen. Frage stellen, dann wird eine simulierte Passage protokolliert.</div>';
+  return `${pageHead('DEVICE 02 / PROXIMITY LIGHTS','REM Pod','Stell eine Frage und beobachte eine zufällig simulierte Passage über die Farblichtstufen. Rot steht für die stärkste Anzeige.',`STATUS <strong data-live="rempod-status">${escapeHTML(remPodStatus)}</strong>`)}
+    <div class="tool-layout"><div class="tool-main"><section class="card rempod-console ${remPodLevel === 5 ? 'red-alert' : ''}"><div class="rempod-top"><div><div class="eyebrow">FIELD FRINGE / SIMULATED RESPONSE</div><h2>Annäherungsanzeige</h2></div><span class="rempod-badge">${remPodLevel === 5 ? 'MAXIMUM' : 'REM·SIM'}</span></div>
+      <div class="rempod-lights" role="img" aria-label="Fünf LEDs von grün bis rot; Rot ist die stärkste simulierte Stufe">${lightMarkup}</div>
+      <div class="rempod-readout"><span class="rempod-signal-dot"></span><strong data-live="rempod-status">${escapeHTML(remPodStatus)}</strong><span>STUFE <b data-live="rempod-level">${remPodLevel} / 5</b></span></div>
+      <label class="rempod-question-label" for="rempod-question">Deine Frage an den Raum</label><div class="rempod-question-row"><input id="rempod-question" maxlength="120" value="${escapeHTML(remPodQuestion)}" placeholder="Bist du hier?" autocomplete="off"><button class="button primary" data-action="ask-rempod">Frage stellen</button></div>
+      <p class="data-disclaimer">Nach deiner Frage läuft eine kurze Passage-Simulation: die Lichter steigen stufenweise bis Rot und sinken wieder ab. Beim roten Maximum ertönt ein kurzer Atmosphärenhinweis, wenn Atmosphäre aktiviert ist.</p></section>
+      <section class="card need-to-know"><div class="side-card-head"><h3>NEED TO KNOW · AKTENVERLAUF</h3><button class="text-button" data-page="history">Alle ansehen →</button></div><div class="rempod-history">${recent}</div></section></div>
+      <aside class="tool-side"><section class="card side-card"><div class="side-card-head"><h3>LICHTSTUFEN</h3><span>SIMULIERT</span></div>${remPodLights.map(([label], index) => `<div class="sensor-mini"><span>${index + 1} · ${label}</span><span>${index === 4 ? 'STÄRKSTES SIGNAL' : index === 0 ? 'WEIT ENTFERNT' : 'ANNÄHERUNG'}</span></div>`).join('')}<p class="data-disclaimer">Ein echtes REM-Gerät reagiert auf Störungen seines Antennenfelds. Dieses iPhone kann das Feld nicht messen; die Passage hier ist ein Spieleffekt.</p></section><section class="card side-card"><div class="side-card-head"><h3>ATMOSPHÄRE</h3><span>${state.settings.ambience ? 'AN' : 'AUS'}</span></div><p class="data-disclaimer">Der kurze Musikhinweis nutzt den vorhandenen Field-Terminal-Ambient-Track. Du kannst Musik und Effekte unter Einstellungen abschalten.</p><button class="button small-button" data-page="settings" style="width:100%;margin-top:10px">Audio-Einstellungen öffnen →</button></section></aside></div>`;
+}
+
 function renderFaceScan() {
   const savedFaces = state.savedFaces || [];
   const faceRows = savedFaces.length ? savedFaces.map(face => `<div class="recording-card face-record"><div class="face-thumb">◉</div><div class="recording-info"><div class="recording-name">${escapeHTML(face.name)} · MONSTER</div><div class="recording-meta">${dateLabel(face.createdAt)} · NUR AUF DIESEM GERÄT</div></div><div class="recording-actions"><button class="button small-button" data-view-asset="${face.assetId}">Ansehen</button><button class="button small-button danger" data-delete-face="${face.id}">Vergessen</button></div></div>`).join('') : '<div class="empty-state">Noch kein Gesicht gespeichert. Nach einer Erkennung kannst du mit „Als Monster merken“ ein Bild lokal ablegen.</div>';
-  return `${pageHead('DEVICE 03 / LOCAL FACE DETECTION','Face Scan','Erkennt Gesichter im Livebild und färbt sie rot ein. Das ist ein Wärmebild-Look, keine Temperaturmessung und keine Identifizierung.',`${savedFaces.length} <strong>LOKALE ZIELE</strong>`)}
+  return `${pageHead('DEVICE 04 / LOCAL FACE DETECTION','Face Scan','Erkennt Gesichter im Livebild und färbt sie rot ein. Das ist ein Wärmebild-Look, keine Temperaturmessung und keine Identifizierung.',`${savedFaces.length} <strong>LOKALE ZIELE</strong>`)}
     <div class="tool-layout"><div class="tool-main">${cameraStage({ face: true })}<div class="face-status-row"><span class="face-status-dot"></span><span data-live="face-status">${faceScanActive ? 'ANALYSE LÄUFT' : 'BEREIT · ZUSTIMMUNG ERFORDERLICH'}</span><b><span data-live="face-count">${faceDetections.length}</span> GESICHTER</b></div>
       <div class="stage-toolbar"><div class="toolbar-group"><button class="button primary" data-action="toggle-face-scan">${faceScanActive ? 'Scan stoppen' : 'Face Scan starten'}</button><button class="button danger" data-action="save-face-monster" ${faceDetections.length && faceScanActive ? '' : 'disabled'}>Als Monster merken</button></div><span class="audio-status">ON-DEVICE DETECTION</span></div>
       <section class="card face-consent-card"><label class="consent-check"><input type="checkbox" id="face-consent" ${faceConsentGranted ? 'checked' : ''}><span>Ich habe die Zustimmung der gefilmten Person(en) zum Live-Scan und zum Speichern des ausgewählten Bildes. Ich drücke „Als Monster merken“ nur mit dieser Zustimmung.</span></label><p class="data-disclaimer">Die Live-Erkennung verarbeitet Kamerabilder auf diesem Gerät. Nur wenn du „Als Monster merken“ drückst, wird ein Gesichtsausschnitt lokal im Browser gespeichert. Es gibt keinen Gesichtsabgleich und keine automatische Wiedererkennung. Bibliothek und Modell werden von dieser App geladen; MediaPipe sendet Nutzungs-/Leistungsmetriken an Google, aber laut Anbieter keine Bildframes.</p></section>
@@ -283,7 +315,7 @@ function renderFaceScan() {
 
 function renderEVP() {
   const list = state.recordings.length ? state.recordings.map(item => `<div class="recording-card"><div class="recording-info"><div class="recording-name">${escapeHTML(item.name)}</div><div class="recording-meta">${dateLabel(item.createdAt)} · ${formatDuration(item.duration)} · LOKAL GESPEICHERT</div></div><div class="recording-actions"><button class="button small-button" data-play-asset="${item.assetId}">▶ Abspielen</button><button class="button small-button" data-download-asset="${item.assetId}" data-download-name="${escapeHTML(item.name)}">↓</button></div></div>`).join('') : '<div class="empty-state">Noch keine Aufnahmen. Audio wird erst nach deiner Freigabe über das Mikrofon aufgenommen und lokal auf diesem Gerät gespeichert.</div>';
-  return `${pageHead('DEVICE 04 / AUDIO CAPTURE','EVP Recorder','Nimm Umgebungsgeräusche mit dem echten Mikrofon auf, markiere Zeitpunkte und untersuche Clips später erneut.',`${state.recordings.length} <strong>LOKALE AUFNAHMEN</strong>`)}
+  return `${pageHead('DEVICE 05 / AUDIO CAPTURE','EVP Recorder','Nimm Umgebungsgeräusche mit dem echten Mikrofon auf, markiere Zeitpunkte und untersuche Clips später erneut.',`${state.recordings.length} <strong>LOKALE AUFNAHMEN</strong>`)}
     <div class="tool-layout"><div class="tool-main"><section class="card audio-console"><div class="audio-top"><div><div class="eyebrow">LIVE INPUT / MIC</div><h2 style="margin-top:8px">Aufnahmegerät</h2></div><div class="audio-status" data-live="rec-status">${recorder?.state === 'recording' ? '● AUFNAHME LÄUFT' : '● BEREIT'}</div></div><div class="wave-wrap"><canvas id="waveform" aria-label="Live-Audiowellenform"></canvas></div><div class="rec-controls"><button class="button primary" data-action="record" ${recorder?.state === 'recording' ? 'disabled' : ''}>● Aufnahme starten</button><button class="button danger" data-action="stop-recording" ${recorder?.state === 'recording' ? '' : 'disabled'}>■ Stoppen</button><button class="button" data-action="mark-audio" ${recorder?.state === 'recording' ? '' : 'disabled'}>⚑ Auffälligkeit markieren</button><div class="rec-time" data-live="rec-time">${recorder?.state === 'recording' ? formatDuration((Date.now() - recordingStarted) / 1000) : '00:00'}</div></div><div class="level-line"><span>INPUT LEVEL</span><div class="level-meter"><i data-live-width="mic-level"></i></div><span><span data-live="db">—</span> dBFS</span></div></section>
     <div class="section-heading"><h2>Aufnahmebibliothek</h2><span class="eyebrow">DIESER BROWSER</span></div><div class="recording-list">${list}</div></div>
     <aside class="tool-side"><section class="card side-card"><div class="side-card-head"><h3>CAPTURE DETAILS</h3><span>WEB AUDIO</span></div><div class="sensor-mini"><span>Audioquelle</span><span>GERÄTEMIKROFON</span></div><div class="sensor-mini"><span>Speicherung</span><span>LOKAL / INDEXEDDB</span></div><div class="sensor-mini"><span>Wortanalyse</span><span class="sensor-unavailable">NICHT AUTOMATISCH</span></div><p class="data-disclaimer">Kein Spektrogramm mit semantischer Auswertung. Frequenzbereiche lassen sich im Sound Detector live prüfen.</p></section><section class="card side-card"><div class="side-card-head"><h3>INVESTIGATION LOG</h3><span>${session() ? 'ACTIVE' : 'AUTO'}</span></div><p class="data-disclaimer">Neue Aufnahmeclips werden mit Zeitstempel der aktuellen Ermittlung zugeordnet. Ohne aktive Ermittlung wird automatisch eine Akte erstellt.</p></section></aside></div>`;
@@ -291,30 +323,59 @@ function renderEVP() {
 
 function frequencyWave() { return `<div class="frequency-wave">${Array.from({ length: 37 }, () => '<i></i>').join('')}</div>`; }
 function renderSpirit() {
-  return `${pageHead('DEVICE 05 / RADIO SWEEP','Spirit Box','Ein digital erzeugtes Scan-Signal durchläuft Frequenzen. Es werden keine echten Radiosender gescannt und keine Geisterwörter erkannt.','AUDIO OUTPUT <strong>SIMULATION</strong>')}
+  return `${pageHead('DEVICE 06 / RADIO SWEEP','Spirit Box','Ein digital erzeugtes Scan-Signal durchläuft Frequenzen. Es werden keine echten Radiosender gescannt und keine Geisterwörter erkannt.','AUDIO OUTPUT <strong>SIMULATION</strong>')}
     <div class="tool-layout"><div class="tool-main"><section class="card audio-console"><div class="eyebrow">EXPERIMENTAL FREQUENCY SEARCH</div><div class="frequency-screen ${spirit ? 'running' : ''}" style="margin-top:13px"><div class="frequency-sweep"></div><div class="frequency-readout" data-live="spirit-frequency">${spiritFrequency || '---.---'}</div><div class="frequency-unit">MHz · SIMULATED SCAN</div>${frequencyWave()}</div><div class="stage-toolbar"><div class="toolbar-group"><button class="button primary" data-action="toggle-spirit">${spirit ? 'Scan stoppen' : 'Frequenzsuche starten'}</button><button class="button" data-action="spirit-mark">Signal markieren</button></div><span class="audio-status" data-live="spirit-status">${spirit ? '● SIGNAL SWEEP ACTIVE' : 'STANDBY'}</span></div><div class="control-row"><label>Durchlaufgeschwindigkeit</label><span class="select-like">${spirit ? 'SCHNELL' : 'BEREIT'} · 0.12 s / STEP</span></div><div class="control-row"><label>Wortanzeige</label><span class="select-like" style="color:var(--amber)">NICHT VERFÜGBAR · MANUELL ABHÖREN</span></div></section></div>
     <aside class="tool-side"><section class="card side-card"><div class="side-card-head"><h3>SIGNAL CHAIN</h3><span>GENERATED</span></div><div class="sensor-mini"><span>Source</span><span>WEB AUDIO OSCILLATOR</span></div><div class="sensor-mini"><span>Radio receiver</span><span class="sensor-unavailable">NOT CONNECTED</span></div><div class="sensor-mini"><span>Frequency range</span><span>0.1–1.2 MHz*</span></div><p class="data-disclaimer">*Der angezeigte Sweep dient der Atmosphäre. Er ist kein Radioempfang oder Messwert.</p></section><section class="card side-card"><div class="side-card-head"><h3>REVIEW TIP</h3><span>EVP</span></div><p class="data-disclaimer">Nutze den EVP Recorder, um echte Umgebungsgeräusche aufzunehmen und anschließend selbst zu prüfen.</p><button class="button small-button" data-page="evp" style="width:100%;margin-top:10px">EVP Recorder öffnen →</button></section></aside></div>`;
 }
 
+const aliceVocabulary = [
+  'Abend', 'Ankunft', 'Atem', 'Aufzug', 'Balkon', 'Baum', 'Beobachte', 'Berg', 'Berührung', 'Bewegung',
+  'Bleib', 'Blume', 'Boden', 'Brief', 'Dach', 'Draußen', 'Dunkel', 'Ecke', 'Eis', 'Ende', 'Erinnerung',
+  'Fenster', 'Ferne', 'Fieber', 'Finde', 'Flur', 'Flüstern', 'Frau', 'Frei', 'Freund', 'Früh', 'Geburtstag',
+  'Geduld', 'Gehen', 'Geheimnis', 'Gelb', 'Geräusch', 'Gesicht', 'Gestern', 'Gleich', 'Glas', 'Glocke', 'Grab',
+  'Grenze', 'Grün', 'Halt', 'Hand', 'Haus', 'Heimweg', 'Hinter dir', 'Hör zu', 'Heute', 'Holz', 'Hunger',
+  'Immer', 'Innen', 'Jemand', 'Jetzt', 'Kalt', 'Keller', 'Kerze', 'Kind', 'Klingel', 'Klopfen', 'Komm',
+  'Küche', 'Lächeln', 'Langsam', 'Lauf', 'Leben', 'Leer', 'Leise', 'Licht', 'Lila', 'Links', 'Lüge',
+  'Mädchen', 'Mauer', 'Meer', 'Mensch', 'Morgen', 'Mutter', 'Nachbar', 'Nacht', 'Name', 'Nebel', 'Nein',
+  'Nimm', 'Niemand', 'Nord', 'Oben', 'Offen', 'Opa', 'Ordnung', 'Paket', 'Papier', 'Park', 'Puppe', 'Raus',
+  'Regen', 'Rechts', 'Ruf', 'Ruhig', 'Rot', 'Rückkehr', 'Schlaf', 'Schlüssel', 'Schmerz', 'Schritt', 'Schutz',
+  'Schwarz', 'Schwester', 'Sehen', 'Seite', 'Sicher', 'Silber', 'Sitz', 'Sonne', 'Spiegel', 'Spiel', 'Stimme',
+  'Stopp', 'Stuhl', 'Süden', 'Tasche', 'Teppich', 'Tor', 'Traum', 'Tür', 'Unten', 'Vater', 'Vergiss', 'Versteckt',
+  'Wach', 'Wald', 'Warte', 'Wasser', 'Weg', 'Weiß', 'Weiter', 'Wieder', 'Wind', 'Winter', 'Wissen', 'Wohin',
+  'Wolke', 'Wort', 'Wunde', 'Zeit', 'Zuhause', 'Zurück', 'Zwei'
+];
+
 function renderAlice() {
-  const channels = [['A','LOW / 110 Hz'],['B','MID / 432 Hz'],['C','HIGH / 880 Hz'],['D','SWEEP / 1440 Hz']];
-  return `${pageHead('DEVICE 06 / SIGNAL LAB','Alice Box','Interaktives Audiogerät mit auswählbaren Kanälen, regelbarer Frequenz und optionaler Mikrofonaufnahme.',`OUTPUT <strong>GENERATED TONE</strong>`)}
-    <div class="tool-layout"><div class="tool-main"><section class="card audio-console"><div class="eyebrow">CHANNEL MATRIX / AUDIO OUTPUT</div><div class="frequency-screen ${aliceTone ? 'running' : ''}" style="margin-top:13px;min-height:145px"><div class="frequency-sweep"></div><div class="frequency-readout" data-live="alice-frequency">${aliceFrequency} Hz</div><div class="frequency-unit" data-live="alice-channel">CHANNEL B · MID</div>${frequencyWave()}</div><div class="section-heading" style="margin-top:17px"><h2 style="font-size:11px">Audiokanäle</h2><span class="eyebrow">SELECT BAND</span></div><div class="channel-grid">${channels.map(([id, label]) => `<button class="channel-button ${aliceFrequency === Number(label.match(/[0-9]+/)?.[0]) ? 'active' : ''}" data-channel="${id}" data-frequency="${Number(label.match(/[0-9]+/)?.[0])}">${id} · ${label.split(' / ')[0]}</button>`).join('')}</div><div class="control-row"><label for="alice-frequency-slider">Frequenz manuell</label><input id="alice-frequency-slider" class="range-control" type="range" min="80" max="1800" step="1" value="${aliceFrequency}"><span class="select-like"><span data-live="alice-frequency">${aliceFrequency} Hz</span></span></div><div class="stage-toolbar"><div class="toolbar-group"><button class="button primary" data-action="toggle-alice">${aliceTone ? 'Ton stoppen' : 'Kanal abspielen'}</button><button class="button" data-page="evp">Mikrofonaufnahme im EVP Recorder →</button></div><span class="audio-status">TONE OUTPUT · SIMULATED</span></div></section></div>
-    <aside class="tool-side"><section class="card side-card"><div class="side-card-head"><h3>INTERACTIVE CONTROLS</h3><span>LOCAL AUDIO</span></div><div class="sensor-mini"><span>Output</span><span>WEB AUDIO API</span></div><div class="sensor-mini"><span>Input</span><span>MIC PERMISSION REQUIRED</span></div><div class="sensor-mini"><span>Voice capture</span><span>EVP RECORDER</span></div><p class="data-disclaimer">Die Kanäle erzeugen reine Töne. Die App behauptet keine Kommunikation mit Entitäten.</p><button class="button small-button" data-page="evp" style="width:100%;margin-top:10px">Audio aufnehmen →</button></section></aside></div>`;
+  const wordLog = state.aliceWordLog || [];
+  const last = wordLog[0];
+  const rows = wordLog.slice(0, 9).map(item => `<div class="alice-log-row"><div><strong>${escapeHTML(item.word)}</strong><small>FRAGE · ${escapeHTML(item.question)}</small></div><time>${clockLabel(new Date(item.at))}</time></div>`).join('') || '<div class="empty-state">Noch keine Antworten. Stell eine Frage, dann erscheint eine neue simulierte Wortausgabe.</div>';
+  return `${pageHead('DEVICE 07 / WORD GENERATOR','Alice Box','Stell eine Frage und erhalte eine wechselnde Wortantwort. Die deutsche Wortliste und Auswahl sind eine eigene Zufallssimulation.',`AUSGABEN <strong>${wordLog.length} · LOKAL</strong>`)}
+    <div class="tool-layout"><div class="tool-main"><section class="card alice-console ${aliceScanning ? 'is-scanning' : ''}"><div class="alice-console-head"><div><div class="eyebrow">QUESTION / WORD RESPONSE</div><h2>Frage an die Alice Box</h2></div><span class="rempod-badge">${aliceScanning ? 'SCANNT' : 'SIMULIERT'}</span></div>
+      <label class="rempod-question-label" for="alice-question">Was möchtest du fragen?</label><div class="rempod-question-row"><input id="alice-question" maxlength="120" value="${escapeHTML(aliceQuestion)}" placeholder="Bist du hier?" autocomplete="off"><button class="button primary" data-action="alice-ask" ${aliceScanning ? 'disabled' : ''}>${aliceScanning ? 'Wortsuche läuft …' : 'Frage stellen'}</button></div>
+      <div class="alice-answer-screen ${aliceScanning ? 'running' : ''}"><div class="frequency-sweep"></div><span class="eyebrow">SIMULIERTE ANTWORT</span><strong data-live="alice-answer">${aliceScanning ? '…' : escapeHTML(last?.word || '—')}</strong><small data-live="alice-question-display">${escapeHTML(last ? `„${last.question}“` : 'Noch keine Frage gestellt')}</small>${frequencyWave()}</div>
+      <div class="stage-toolbar"><div class="toolbar-group"><button class="button" data-action="alice-speak" ${last ? '' : 'disabled'}>◖ Wort vorlesen</button><button class="button" data-page="history">Need to Know · Ermittlungslog →</button></div><span class="audio-status">KEIN MIKROFON · KEIN ECHTES ITC</span></div>
+      <p class="data-disclaimer">Die Antwort wird zufällig aus einer eigenen deutschen Wortliste gewählt und beim nächsten Aufruf nicht wiederholt. Sie wird nicht aus deiner Frage berechnet und ist keine echte Kommunikation.</p></section>
+      <div class="section-heading"><h2>NEED TO KNOW · WORTVERLAUF</h2><span class="eyebrow">NUR DIESER BROWSER</span></div><section class="card alice-log">${rows}</section></div>
+      <aside class="tool-side"><section class="card side-card"><div class="side-card-head"><h3>WIE DIE AUSGABE ENTSTEHT</h3><span>RANDOM</span></div><div class="sensor-mini"><span>Wortliste</span><span>DEUTSCHE IN-APP-LISTE</span></div><div class="sensor-mini"><span>Frage</span><span>LOKAL ANGEZEIGT</span></div><div class="sensor-mini"><span>Sensor oder Funk</span><span>NICHT VERWENDET</span></div><div class="sensor-mini"><span>Vorlesen</span><span>GERÄTE-SPRACHAUSGABE</span></div><p class="data-disclaimer">Herstellerbeschreibungen nennen bei Alice-Geräten einen internen Wortschatz, veröffentlichen aber nicht die konkrete Liste. Diese App nutzt darum eigene Beispielwörter und kopiert weder deren Liste noch den proprietären Algorithmus.</p></section><section class="card side-card"><div class="side-card-head"><h3>ERMITTLUNG</h3><span>LOKALES LOG</span></div><p class="data-disclaimer">Wenn eine Ermittlung läuft, landet jede Frage mit ihrer simulierten Antwort im Need-to-Know-Protokoll.</p><button class="button small-button" data-action="start-investigation" style="width:100%;margin-top:10px">Neue Ermittlung starten →</button></section></aside></div>`;
 }
 
 function spectrumBars(count = 40) { return Array.from({ length: count }, () => '<i></i>').join(''); }
 function renderSound() {
-  return `${pageHead('DEVICE 07 / ACOUSTIC MONITOR','Sound Detector','Echter Mikrofonpegel in dBFS und grobe Frequenzbereiche. Auffällige Pegelspitzen können automatisch protokolliert werden.','INPUT <strong data-live="mic-status">INAKTIV</strong>')}
+  return `${pageHead('DEVICE 08 / ACOUSTIC MONITOR','Sound Detector','Echter Mikrofonpegel in dBFS und grobe Frequenzbereiche. Auffällige Pegelspitzen können automatisch protokolliert werden.','INPUT <strong data-live="mic-status">INAKTIV</strong>')}
     <div class="tool-layout"><div class="tool-main"><section class="card audio-console"><div class="audio-top"><div><div class="eyebrow">REAL-TIME AUDIO ANALYSIS</div><h2 style="margin-top:8px">Umgebungsgeräusche</h2></div><div class="large-db" style="font-size:28px"><span data-live="db-number">—</span><span>dBFS</span></div></div><div class="db-track"><i data-live-pos="db"></i></div><div class="stage-toolbar" style="margin-top:16px"><div class="toolbar-group"><button class="button primary" data-action="toggle-monitor">${soundMonitoring ? 'Überwachung stoppen' : 'Mikrofon überwachen'}</button><button class="button" data-action="log-anomaly">Messwert protokollieren</button></div><span class="audio-status" data-live="sound-status">${soundMonitoring ? '● MONITORING' : 'STANDBY'}</span></div><p class="data-disclaimer">Das ist ein echter relativer digitaler Mikrofonpegel (dBFS). Er ist nicht mit Schalldruckpegel in dB SPL gleichzusetzen; dafür wäre eine Kalibrierung pro iPhone nötig.</p></section>
       <div class="section-heading"><h2>Frequenzbereiche</h2><span class="eyebrow">AUDIO INPUT · LIVE</span></div><div class="detector-grid"><section class="spectrum-card"><div class="spectrum-head"><span>LOW · 20–250 Hz</span><span data-band-value="low">—</span></div><div class="spectrum-bars" data-band="low">${spectrumBars()}</div><div class="spectrum-labels"><span>LOW ENERGY</span><span>BASS</span></div></section><section class="spectrum-card"><div class="spectrum-head"><span>MID · 250–2k Hz</span><span data-band-value="mid">—</span></div><div class="spectrum-bars" data-band="mid">${spectrumBars()}</div><div class="spectrum-labels"><span>VOICE RANGE</span><span>MID ENERGY</span></div></section><section class="spectrum-card"><div class="spectrum-head"><span>HIGH · 2k–8k Hz</span><span data-band-value="high">—</span></div><div class="spectrum-bars" data-band="high">${spectrumBars()}</div><div class="spectrum-labels"><span>HIGH ENERGY</span><span>HISS</span></div></section></div></div>
       <aside class="tool-side"><section class="card side-card"><div class="side-card-head"><h3>PEAK DETECTION</h3><span>THRESHOLD -28 dBFS</span></div><div class="sensor-mini"><span>Auto logging</span><span>${soundMonitoring ? 'ARMED' : 'STANDBY'}</span></div><div class="sensor-mini"><span>Peak cooldown</span><span>8 SEC</span></div><p class="data-disclaimer">Pegelspitzen sind Geräuschereignisse. Sie sind kein Hinweis auf paranormale Ursachen.</p></section><section class="card side-card"><div class="side-card-head"><h3>RECENT AUDIO EVENTS</h3><span>LOCAL LOG</span></div><div id="live-peaks">${session()?.evidence.filter(item => item.type === 'Geräuschspitze').slice(0,4).map(renderEvidenceRow).join('') || '<div class="empty-state">Noch keine Pegelspitzen.</div>'}</div></section></aside></div>`;
 }
 
 function renderHistory() {
-  if (!state.investigations.length) return `${pageHead('ARCHIVE / INVESTIGATION LOG','Ermittlungslog','Untersuchungen, Zeitstempel, Messwerte, Screenshots und Audioaufnahmen bleiben lokal in diesem Browser.')}<section class="card"><div class="empty-state">Noch keine Untersuchungen gespeichert. Starte über den Leitstand eine Ermittlung.</div></section><div style="margin-top:14px"><button class="button primary" data-action="start-investigation">Neue Ermittlung starten</button></div>`;
+  const deviceEvents = [
+    ...(state.remPodLog || []).map(item => ({ type: 'REM-Pod', title: 'REM Pod · simulierte Lichtpassage', detail: `Frage: ${item.question} · LED-Anzeige erreichte Rot · ${item.music ? 'Musikhinweis abgespielt' : 'Musikhinweis deaktiviert'}`, at: item.at })),
+    ...(state.aliceWordLog || []).map(item => ({ type: 'Alice-Antwort', title: `Alice Box · ${item.word}`, detail: `Frage: ${item.question} · simulierte Zufallsausgabe`, at: item.at }))
+  ].sort((a, b) => new Date(b.at) - new Date(a.at));
+  const deviceRows = deviceEvents.slice(0, 18).map(renderEvidenceRow).join('') || '<div class="empty-state">Noch keine Gerätereaktionen. Stelle eine Frage im REM Pod oder in der Alice Box.</div>';
+  if (!state.investigations.length) return `${pageHead('ARCHIVE / NEED TO KNOW','Need to Know','Fragen, simulierte Antworten und Lichtpassagen erscheinen hier. Alle Einträge bleiben lokal in diesem Browser.')}<div class="section-heading"><h2>Letzte Gerätereaktionen</h2><span class="eyebrow">LOKALE GERÄTELOGS</span></div><section class="card recent-list">${deviceRows}</section><div style="margin-top:14px"><button class="button primary" data-action="start-investigation">Neue Ermittlung starten</button></div>`;
   const cards = state.investigations.map(item => `<button class="card investigation-card" data-open-investigation="${item.id}"><div><div class="investigation-name">${escapeHTML(item.name)}</div><div class="investigation-meta">GESTARTET ${dateLabel(item.startedAt)}</div></div><div class="investigation-count">${item.evidence.length} EINTRÄGE →</div></button>`).join('');
-  return `${pageHead('ARCHIVE / INVESTIGATION LOG','Ermittlungslog','Öffne frühere Untersuchungen und prüfe dort gesicherte Notizen, Screenshots und Audioaufnahmen.',`${state.investigations.length} <strong>AKTEN</strong>`)}<div class="detail-toolbar"><span class="muted small">Gespeichert auf diesem Gerät</span><div class="toolbar-group"><button class="button small-button" data-action="export-log">↓ JSON Export</button><button class="button primary small-button" data-action="start-investigation">+ Neue Ermittlung</button></div></div><div class="history-list">${cards}</div><p class="footer-note">Audio- und Bilddateien werden separat in der lokalen Browser-Datenbank gehalten. Browserdaten löschen entfernt auch diese lokalen Belege.</p>`;
+  return `${pageHead('ARCHIVE / NEED TO KNOW','Need to Know','Öffne die letzten Gerätereaktionen oder frühere Ermittlungen mit Notizen, Screenshots und Audioaufnahmen.',`${state.investigations.length} <strong>AKTEN</strong>`)}<div class="detail-toolbar"><span class="muted small">Gespeichert auf diesem Gerät</span><div class="toolbar-group"><button class="button small-button" data-action="export-log">↓ JSON Export</button><button class="button primary small-button" data-action="start-investigation">+ Neue Ermittlung</button></div></div><div class="section-heading"><h2>Letzte Gerätereaktionen</h2><span class="eyebrow">LOKALE GERÄTELOGS</span></div><section class="card recent-list">${deviceRows}</section><div class="section-heading"><h2>Ermittlungen</h2><span class="eyebrow">${state.investigations.length} AKTEN</span></div><div class="history-list">${cards}</div><p class="footer-note">Audio- und Bilddateien werden separat in der lokalen Browser-Datenbank gehalten. Browserdaten löschen entfernt auch diese lokalen Belege.</p>`;
 }
 
 function renderHistoryDetail() {
@@ -325,7 +386,7 @@ function renderHistoryDetail() {
 }
 
 function renderSettings() {
-  return `${pageHead('SYSTEM / PREFERENCES','Einstellungen','Steuere Soundeffekte und atmosphärischen Hintergrundton. Änderungen werden lokal gespeichert.')}<div class="settings-grid"><section class="card setting-row"><div><div class="setting-title">Atmosphäre im Scanner</div><div class="setting-desc">Leiser, eigens für das Field Terminal generierter Ambient-Sound beim Betreten von Scanner und Tracking.</div></div><button class="toggle ${state.settings.ambience ? 'on' : ''}" data-setting="ambience" aria-label="Atmosphäre umschalten"></button></section><section class="card setting-row"><div><div class="setting-title">Audioeffekte</div><div class="setting-desc">Kurze dezente Töne bei Aktionen und manuell gespeicherten Auffälligkeiten.</div></div><button class="toggle ${state.settings.effects ? 'on' : ''}" data-setting="effects" aria-label="Audioeffekte umschalten"></button></section><section class="card setting-row"><div><div class="setting-title">Lokale Daten</div><div class="setting-desc">Ermittlungsmetadaten, Clips und Snapshots bleiben auf diesem Gerät im Browser gespeichert.</div></div><button class="button small-button" data-action="export-log">JSON exportieren</button></section></div><p class="footer-note">Die App benötigt HTTPS (oder localhost), damit Kamera, Mikrofon und Bewegungssensor funktionieren. Raumtemperatur und echte Wärmebilder brauchen externe Hardware; ein extern gemessener Temperaturwert lässt sich manuell eintragen. EMF bleibt simuliert.</p>`;
+  return `${pageHead('SYSTEM / PREFERENCES','Einstellungen','Steuere Soundeffekte und atmosphärischen Hintergrundton. Änderungen werden lokal gespeichert.')}<div class="settings-grid"><section class="card setting-row"><div><div class="setting-title">Atmosphäre im Scanner</div><div class="setting-desc">Leiser Ambient-Sound beim Betreten von Scanner und Tracking; beim roten REM-Pod-Signal spielt ein kurzer Musikhinweis.</div></div><button class="toggle ${state.settings.ambience ? 'on' : ''}" data-setting="ambience" aria-label="Atmosphäre umschalten"></button></section><section class="card setting-row"><div><div class="setting-title">Audioeffekte</div><div class="setting-desc">Kurze dezente Signaltöne bei Aktionen und manuell gespeicherten Auffälligkeiten.</div></div><button class="toggle ${state.settings.effects ? 'on' : ''}" data-setting="effects" aria-label="Audioeffekte umschalten"></button></section><section class="card setting-row"><div><div class="setting-title">Lokale Daten</div><div class="setting-desc">Ermittlungsmetadaten, Wortantworten, REM-Pod-Passagen, Clips und Snapshots bleiben auf diesem Gerät im Browser gespeichert.</div></div><button class="button small-button" data-action="export-log">JSON exportieren</button></section></div><p class="footer-note">Die App benötigt HTTPS (oder localhost), damit Kamera, Mikrofon und Bewegungssensor funktionieren. Raumtemperatur und echte Wärmebilder brauchen externe Hardware; ein extern gemessener Temperaturwert lässt sich manuell eintragen. EMF bleibt simuliert.</p>`;
 }
 
 function formatDuration(seconds = 0) {
@@ -838,31 +899,123 @@ function stopSpiritBox() {
   render();
 }
 
-function setAliceFrequency(value) {
-  aliceFrequency = Number(value) || 432;
-  document.querySelectorAll('[data-live="alice-frequency"]').forEach(node => node.textContent = `${aliceFrequency} Hz`);
-  document.querySelectorAll('[data-channel]').forEach(node => node.classList.toggle('active', Number(node.dataset.frequency) === aliceFrequency));
-  if (aliceTone) aliceTone.frequency.setTargetAtTime(aliceFrequency, audioContext.currentTime, .025);
+function updateRemPodUI() {
+  document.querySelectorAll('[data-live="rempod-status"]').forEach(node => node.textContent = remPodStatus);
+  document.querySelectorAll('[data-live="rempod-level"]').forEach(node => node.textContent = `${remPodLevel} / 5`);
+  document.querySelectorAll('[data-rem-light]').forEach(node => node.classList.toggle('active', Number(node.dataset.remLight) <= remPodLevel));
+  document.querySelectorAll('.rempod-console').forEach(node => {
+    node.classList.toggle('red-alert', remPodLevel === 5);
+    node.classList.toggle('signal-active', remPodLevel > 0);
+  });
 }
 
-async function toggleAliceTone() {
-  if (aliceTone) {
-    try { aliceTone.stop(); } catch {}
-    aliceTone = null;
-    render();
-    return;
+function prepareRemPodMusicCue() {
+  if (!state.settings.ambience) return;
+  if (remPodCue) {
+    remPodCue.pause();
+    remPodCue.currentTime = 0;
+  } else {
+    remPodCue = new Audio('./assets/field-ambience.wav');
+    remPodCue.loop = false;
+    remPodCue.preload = 'auto';
   }
-  try {
-    const context = await ensureAudioContext();
-    const oscillator = context.createOscillator(); oscillator.type = 'sine'; oscillator.frequency.value = aliceFrequency;
-    const gain = context.createGain(); gain.gain.value = .08;
-    oscillator.connect(gain).connect(context.destination);
-    oscillator.start();
-    oscillator.onended = () => { if (aliceTone === oscillator) { aliceTone = null; render(); } };
-    aliceTone = oscillator;
-    render();
-    showToast(`Alice-Box-Ton bei ${aliceFrequency} Hz. Frequenzanzeige ist ein generiertes Signal.`);
-  } catch (error) { showToast(error.message || 'Audioausgabe ist nicht verfügbar.'); }
+  remPodCue.volume = 0;
+  remPodCue.play().catch(() => {});
+}
+
+function playRemPodMusicCue() {
+  if (!state.settings.ambience) return;
+  if (remPodCueTimer) clearTimeout(remPodCueTimer);
+  if (!remPodCue) prepareRemPodMusicCue();
+  remPodCue.currentTime = 0;
+  remPodCue.volume = .46;
+  if (remPodCue.paused) remPodCue.play().catch(() => showToast('Der Musikhinweis konnte nicht abgespielt werden.'));
+  remPodCueTimer = setTimeout(() => {
+    remPodCue?.pause();
+    if (remPodCue) remPodCue.currentTime = 0;
+  }, 4600);
+  playEffect(92, .68);
+}
+
+function completeRemPodPass(question) {
+  const entry = { question, at: new Date().toISOString(), music: Boolean(state.settings.ambience) };
+  state.remPodLog = [entry, ...(state.remPodLog || [])].slice(0, 80);
+  persist();
+  const detail = `Frage: ${question} · simulierte Lichtpassage bis ROT · Atmosphärenhinweis ${state.settings.ambience ? 'ausgelöst' : 'deaktiviert'}`;
+  if (session()) addEvidence('REM-Pod', 'REM Pod · simulierte Passage', detail);
+  remPodStatus = 'PASSAGE VORBEI · SIMULIERT';
+  remPodLevel = 0;
+  updateRemPodUI();
+  if (state.page === 'rempod') render();
+  showToast('Simulierte Lichtpassage im Need-to-Know-Protokoll gespeichert.');
+}
+
+function runRemPodPass(question) {
+  clearInterval(remPodInterval);
+  const levels = [1, 2, 3, 4, 5, 4, 3, 2, 1, 0];
+  let step = 0;
+  remPodInterval = setInterval(() => {
+    remPodLevel = levels[step];
+    remPodStatus = remPodLevel === 5 ? 'ROT · STÄRKSTES SIGNAL · SIMULIERT' : remPodLevel ? `PASSAGE · ${remPodLights[remPodLevel - 1][0]} · SIMULIERT` : 'PASSAGE VORBEI · SIMULIERT';
+    updateRemPodUI();
+    if (remPodLevel === 5) playRemPodMusicCue();
+    step += 1;
+    if (step >= levels.length) {
+      clearInterval(remPodInterval);
+      remPodInterval = null;
+      completeRemPodPass(question);
+    }
+  }, 410);
+}
+
+function askRemPod() {
+  const input = document.querySelector('#rempod-question');
+  const question = input?.value.trim();
+  if (!question) return showToast('Schreib zuerst eine Frage in das Feld.');
+  clearTimeout(remPodTimer);
+  clearInterval(remPodInterval);
+  remPodQuestion = question;
+  remPodLevel = 0;
+  remPodStatus = 'FRAGE GESTELLT · WARTE AUF SIMULIERTE PASSAGE';
+  updateRemPodUI();
+  prepareRemPodMusicCue();
+  showToast('Frage notiert. Warte auf eine simulierte Lichtpassage …');
+  remPodTimer = setTimeout(() => runRemPodPass(question), 1500 + Math.random() * 1700);
+}
+
+function askAlice() {
+  const input = document.querySelector('#alice-question');
+  const question = input?.value.trim();
+  if (!question) return showToast('Schreib zuerst eine Frage in das Feld.');
+  clearTimeout(aliceAnswerTimer);
+  aliceQuestion = question;
+  aliceScanning = true;
+  render();
+  aliceAnswerTimer = setTimeout(() => {
+    const recent = new Set((state.aliceWordLog || []).slice(0, 20).map(item => item.word.toLocaleLowerCase('de-DE')));
+    const choices = aliceVocabulary.filter(word => !recent.has(word.toLocaleLowerCase('de-DE')));
+    const word = choices[Math.floor(Math.random() * choices.length)] || aliceVocabulary[Math.floor(Math.random() * aliceVocabulary.length)];
+    const answer = { question, word, at: new Date().toISOString() };
+    state.aliceWordLog = [answer, ...(state.aliceWordLog || [])].slice(0, 80);
+    aliceScanning = false;
+    persist();
+    if (session()) addEvidence('Alice-Antwort', `Alice Box · ${word}`, `Frage: ${question} · simulierte Zufallsausgabe: ${word}`);
+    if (state.page === 'alice') render();
+    playEffect(525, .16);
+    showToast(`Alice Box: „${word}“ · simulierte Zufallsausgabe`);
+  }, 520 + Math.random() * 440);
+}
+
+function speakAliceAnswer() {
+  const answer = state.aliceWordLog?.[0]?.word;
+  if (!answer) return showToast('Stell zuerst eine Frage.');
+  if (!('speechSynthesis' in window) || !('SpeechSynthesisUtterance' in window)) return showToast('Sprachausgabe ist in diesem Browser nicht verfügbar.');
+  window.speechSynthesis.cancel();
+  const utterance = new SpeechSynthesisUtterance(answer);
+  utterance.lang = 'de-DE';
+  utterance.rate = .82;
+  utterance.pitch = .78;
+  window.speechSynthesis.speak(utterance);
 }
 
 function playEffect(frequency = 700, duration = .12) {
@@ -952,7 +1105,17 @@ function navigate(page) {
     }
     if (previous === 'sound' && page !== 'sound' && soundMonitoring) { soundMonitoring = false; if (recorder?.state !== 'recording') releaseMicrophone(); }
     if (previous === 'spirit' && page !== 'spirit' && spirit) { clearInterval(spiritTimer); spiritTimer = null; try { spirit.oscillator.stop(); spirit.noise.stop(); } catch {} spirit = null; }
-    if (previous === 'alice' && page !== 'alice' && aliceTone) { try { aliceTone.stop(); } catch {} aliceTone = null; }
+    if (previous === 'alice' && page !== 'alice' && aliceScanning) { clearTimeout(aliceAnswerTimer); aliceScanning = false; }
+    if (previous === 'rempod' && page !== 'rempod') {
+      clearTimeout(remPodTimer);
+      clearInterval(remPodInterval);
+      remPodTimer = null;
+      remPodInterval = null;
+      remPodLevel = 0;
+      if (remPodCueTimer) clearTimeout(remPodCueTimer);
+      remPodCue?.pause();
+      remPodStatus = 'BEREIT · FRAGE STELLEN';
+    }
   }
   state.page = page;
   persist();
@@ -1011,12 +1174,6 @@ root.addEventListener('click', async event => {
   if (viewButton) { await playAsset(viewButton.dataset.viewAsset); return; }
   const forgetButton = event.target.closest('[data-delete-face]');
   if (forgetButton) { await forgetFace(forgetButton.dataset.deleteFace); return; }
-  const channelButton = event.target.closest('[data-channel]');
-  if (channelButton) {
-    setAliceFrequency(channelButton.dataset.frequency);
-    document.querySelectorAll('[data-live="alice-channel"]').forEach(node => node.textContent = `CHANNEL ${channelButton.dataset.channel} · ${channelButton.textContent.split('·')[1].trim()}`);
-    return;
-  }
   const settingButton = event.target.closest('[data-setting]');
   if (settingButton) { toggleSetting(settingButton.dataset.setting); return; }
   const actionButton = event.target.closest('[data-action]');
@@ -1032,6 +1189,7 @@ root.addEventListener('click', async event => {
     case 'toggle-face-scan': faceScanActive ? stopFaceScan() : await startFaceScan(); break;
     case 'save-face-monster': await saveDetectedFaceAsMonster(); break;
     case 'save-random-entity': saveRandomEntity(); break;
+    case 'ask-rempod': askRemPod(); break;
     case 'log-temperature': logTemperature(); break;
     case 'capture': await captureSnapshot(); break;
     case 'log-anomaly': logAnomaly(); break;
@@ -1044,7 +1202,8 @@ root.addEventListener('click', async event => {
     case 'toggle-monitor': soundMonitoring ? stopSoundMonitor() : await startSoundMonitor(); break;
     case 'toggle-spirit': spirit ? stopSpiritBox() : await startSpiritBox(); break;
     case 'spirit-mark': addEvidence('Auffälligkeit', 'Spirit-Box-Signal manuell markiert', `${spiritFrequency ? `${spiritFrequency.toFixed(3)} MHz` : 'Frequenzscan bereit'} · generiertes Signal, kein Radioempfang`); showToast('Signalmarkierung gespeichert.'); break;
-    case 'toggle-alice': await toggleAliceTone(); break;
+    case 'alice-ask': askAlice(); break;
+    case 'alice-speak': speakAliceAnswer(); break;
     case 'export-log': exportLog(); break;
     case 'back-history': navigate('history'); break;
     case 'resume-investigation': state.currentId = actionButton.dataset.id; navigate('scanner'); showToast('Ermittlungsakte fortgesetzt.'); break;
@@ -1052,11 +1211,18 @@ root.addEventListener('click', async event => {
 });
 
 root.addEventListener('input', event => {
-  if (event.target.id === 'alice-frequency-slider') setAliceFrequency(event.target.value);
+  if (event.target.id === 'alice-question') aliceQuestion = event.target.value;
+  if (event.target.id === 'rempod-question') remPodQuestion = event.target.value;
   if (event.target.id === 'face-consent') {
     faceConsentGranted = event.target.checked;
     if (!faceConsentGranted && faceScanActive) stopFaceScan();
   }
+});
+
+root.addEventListener('keydown', event => {
+  if (event.key !== 'Enter') return;
+  if (event.target.id === 'alice-question') { event.preventDefault(); askAlice(); }
+  if (event.target.id === 'rempod-question') { event.preventDefault(); askRemPod(); }
 });
 
 window.addEventListener('beforeinstallprompt', event => {
